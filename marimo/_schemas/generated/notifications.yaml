@@ -216,6 +216,30 @@ components:
       - data
       title: CellOutput
       type: object
+    CellTraceNotification:
+      description: "A cell's source annotated with the values of its latest run.\n\
+        \nSent to editors only, while value tracing is enabled.\n\nAttributes:\n \
+        \   cell_id: The traced cell.\n    code: The source that ran.\n    trace:\
+        \ The annotated source. None removes the previous trace."
+      properties:
+        cell_id:
+          type: string
+        code:
+          type: string
+        op:
+          enum:
+          - cell-trace
+        trace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+      required:
+      - op
+      - cell_id
+      - code
+      title: CellTraceNotification
+      type: object
     ColumnStats:
       description: Represents stats for a column in a data table.
       properties:

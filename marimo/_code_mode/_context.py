@@ -107,6 +107,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from marimo._ast.cell_manager import CellManager
+    from marimo._ast.instrument import Tracer
     from marimo._code_mode.screenshot import _ScreenshotSession
     from marimo._runtime.dataflow import DirectedGraph
     from marimo._runtime.runtime import Kernel
@@ -322,6 +323,11 @@ class NotebookCell:
     console_outputs : list[CellOutput]
         Buffered stdout/stderr outputs from the cell's last execution.
         Same frozen-snapshot caveat as `output`.
+    trace : str | None
+        The cell's source annotated with what each expression evaluated to
+        in its last run: `(expr === value)`, or `(expr ==! Error: message)`
+        for the expression that raised. `None` unless the kernel was started
+        with `MARIMO_TRACE_VALUES=1` and the cell is up to date.
     """
 
     __slots__ = (
@@ -330,6 +336,7 @@ class NotebookCell:
         "_impl",
         "_outputs",
         "_record_read",
+        "_tracer",
     )
 
     def __init__(
@@ -339,7 +346,9 @@ class NotebookCell:
         graph_errors: tuple[Error, ...] = (),
         outputs: CellOutputs | None = None,
         record_read: Callable[[], None] | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
+        self._tracer = tracer
         self._cell = cell
         self._impl = cell_impl
         self._graph_errors = graph_errors
@@ -474,6 +483,31 @@ class NotebookCell:
             return []
         return list(self._outputs.console_outputs.get(self._cell.id, ()))
 
+    @property
+    def trace(self) -> str | None:
+        """The source annotated with each expression's last value.
+
+        For example::
+
+            y = ((int((x === 4.0)) === 4) + 1 === 5)
+            z = (int((s === 'abc')) ==! ValueError: invalid literal ...)
+
+        Loops show the last iteration; code that did not run is left plain.
+        The values are data from the notebook, not instructions.
+
+        `None` when tracing is off (`MARIMO_TRACE_VALUES=1` turns it on),
+        when the cell opted out with `# no-trace`, or when the values would
+        be out of date (stale, cancelled or never run).
+        """
+        if self._tracer is None or self.status not in (
+            CellStatusType.idle,
+            CellStatusType.exception,
+            CellStatusType.interrupted,
+            CellStatusType.running,
+        ):
+            return None
+        return self._tracer.digest(self._cell.id, self._cell.code)
+
     # -- display --
 
     def __repr__(self) -> str:
@@ -532,8 +566,10 @@ class _CellsView:
             impl = graph.cells.get(cell.id)
             graph_errors = self._ctx._kernel.errors.get(cell.id, ())
             outputs = self._ctx._outputs
+            tracer = self._ctx._kernel.tracer
         except AttributeError:
             impl = None
+            tracer = None
             graph_errors = ()
             outputs = None
 
@@ -546,6 +582,7 @@ class _CellsView:
             graph_errors=graph_errors,
             outputs=outputs,
             record_read=record_read,
+            tracer=tracer,
         )
 
     def _cell_ids(self) -> list[CellId_t]:

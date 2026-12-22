@@ -4046,6 +4046,25 @@ export interface components {
         [key: string]: components["schemas"]["CellOutput"];
       };
     };
+    /**
+     * CellTraceNotification
+     * @description A cell's source annotated with the values of its latest run.
+     *
+     *     Sent to editors only, while value tracing is enabled.
+     *
+     *     Attributes:
+     *         cell_id: The traced cell.
+     *         code: The source that ran.
+     *         trace: The annotated source. None removes the previous trace.
+     */
+    CellTraceNotification: {
+      cell_id: components["schemas"]["CellId"];
+      code: string;
+      /** @enum {unknown} */
+      op: "cell-trace";
+      /** @default null */
+      trace?: string | null;
+    };
     /** ChatAttachment */
     ChatAttachment: {
       /** @default null */
@@ -6188,6 +6207,7 @@ export interface components {
       | components["schemas"]["PdbOutputNotification"]
       | components["schemas"]["ConsoleInputsClearedNotification"]
       | components["schemas"]["PdbInputNotification"]
+      | components["schemas"]["CellTraceNotification"]
       | components["schemas"]["ActiveLineNotification"]
       | components["schemas"]["ConsumerCapabilitiesNotification"];
     /**

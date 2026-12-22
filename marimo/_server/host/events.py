@@ -12,6 +12,7 @@ from marimo._core.stream import ExtensionEvent, RoutedEvent, event_name
 from marimo._messaging.notification import (
     CallbackOutputNotification,
     CellNotification,
+    CellTraceNotification,
     ConsoleInputsClearedNotification,
     EditorNotification,
     KernelReadyNotification,
@@ -134,6 +135,7 @@ def notification_event(
         notification,
         (
             PdbInputNotification,
+            CellTraceNotification,
             CallbackOutputNotification,
             PdbOutputNotification,
             ConsoleInputsClearedNotification,

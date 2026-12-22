@@ -35,6 +35,7 @@ from marimo._ast.cell import (
 )
 from marimo._ast.compiler import _build_source_position_map, compile_cell
 from marimo._ast.errors import ImportStarError, LazyImportError
+from marimo._ast.instrument import create_tracer
 from marimo._ast.names import SETUP_CELL_NAME
 from marimo._ast.variables import BUILTINS, is_local
 from marimo._ast.visitor import ImportData, Name, VariableData
@@ -749,6 +750,11 @@ class Kernel:
 
         exec("import marimo as __marimo__", self.globals)
 
+        # Records expression values for agents; None unless enabled.
+        self.tracer = create_tracer(self.globals)
+        if self.tracer is not None:
+            self._hooks.add_pre_execution(self.tracer.clear)
+
         # Lifespans
         lifespan = Lifespans(_KERNEL_LIFESPAN_REGISTRY.get_all())
         self._lifespan: contextlib.AbstractAsyncContextManager[None] | None = (
@@ -1312,6 +1318,8 @@ class Kernel:
         from the kernel and graph.
         """
         self.autoreload_manager.forget_cell(cell_id)
+        if self.tracer is not None:
+            self.tracer.forget(cell_id)
         if cell_id not in self.errors:
             self._invalidate_cell_state(cell_id, deletion=True)
             return self.graph.delete_cell(cell_id)
@@ -1947,7 +1955,8 @@ class Kernel:
     @cached_property
     def _executor(self) -> Executor:
         # Plugin discovery scans installed distributions; scope it to the kernel.
-        return resolve_executor()
+        executor = resolve_executor()
+        return self.tracer.wrap(executor) if self.tracer else executor
 
     def _propagate_kernel_errors(
         self,

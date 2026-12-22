@@ -190,6 +190,7 @@ function handleNotification(
       case "reload":
       case "focus-cell":
       case "pdb-input":
+      case "cell-trace":
       case "pdb-output":
       case "active-line":
       case "data-column-preview":

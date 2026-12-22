@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from marimo import _loggers
 from marimo._messaging.notification import (
+    CellTraceNotification,
     CompletionResultNotification,
     FocusCellNotification,
     PdbInputNotification,
@@ -21,6 +22,7 @@ KIOSK_EXCLUDED_OPERATIONS = {
     CompletionResultNotification.name,
     PdbInputNotification.name,
     PdbOutputNotification.name,
+    CellTraceNotification.name,
 }
 
 

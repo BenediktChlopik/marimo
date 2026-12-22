@@ -1,0 +1,308 @@
+# Copyright 2026 Marimo. All rights reserved.
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from marimo._ast.instrument import ENABLE_ENV_VAR
+from marimo._messaging.notification import CellTraceNotification
+from marimo._runtime.commands import ExecuteCellCommand
+from marimo._server.api.endpoints.ws.notification_filter import (
+    should_filter_operation,
+)
+from marimo._server.host.events import notification_event
+from marimo._session.state.session_view import SessionView
+from marimo._types.ids import CellId_t
+from tests.conftest import mocked_kernel_session
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+    from marimo._runtime.runtime import Kernel
+
+
+def cmd(cell_id: str, code: str) -> ExecuteCellCommand:
+    return ExecuteCellCommand(cell_id=CellId_t(cell_id), code=code)
+
+
+def digest(k: Kernel, cell_id: str) -> str | None:
+    assert k.tracer is not None
+    cell = k.graph.cells[CellId_t(cell_id)]
+    return k.tracer.digest(cell.cell_id, cell.code)
+
+
+@pytest.fixture(params=["autorun", "strict", "lazy"])
+def traced(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Generator[Kernel, None, None]:
+    monkeypatch.setenv(ENABLE_ENV_VAR, "1")
+    kwargs = {
+        "autorun": {},
+        "strict": {"execution_type": "strict", "reactive_mode": "autorun"},
+        "lazy": {"execution_type": "relaxed", "reactive_mode": "lazy"},
+    }[request.param]
+    with mocked_kernel_session(**kwargs) as tk:
+        yield tk.kernel
+
+
+def test_off_by_default(k: Kernel) -> None:
+    assert k.tracer is None
+
+
+async def test_values_nest_to_the_atoms(traced: Kernel) -> None:
+    await traced.run([cmd("a", "x = 4.0"), cmd("b", "y = int(x) + 1")])
+    assert traced.globals["y"] == 5
+    assert (
+        digest(traced, "b") == "y = <<<<<<int(<<<x===4.0>>>)===4>>> + 1===5>>>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        # statement
+        (
+            "s = 'abc'\ny = int(s) + 1",
+            (
+                "s = 'abc'\ny = <<<int(<<<s==='abc'>>>)==!ValueError: invalid "
+                "literal for int() with base 10: 'abc'>>> + 1"
+            ),
+        ),
+        # trailing expression
+        (
+            "d = {}\nd['k']",
+            "d = {}\n<<<<<<d==={}>>>['k']==!KeyError: 'k'>>>",
+        ),
+        # undefined private name is shown as written
+        (
+            "_a + 1",
+            "<<<_a==!NameError: name '_a' is not defined>>> + 1",
+        ),
+    ],
+)
+async def test_exceptions(traced: Kernel, code: str, expected: str) -> None:
+    await traced.run([cmd("a", code)])
+    assert digest(traced, "a") == expected
+
+
+async def test_error_inside_a_function(traced: Kernel) -> None:
+    await traced.run(
+        [cmd("a", "def f(n):\n    return 1 / n"), cmd("b", "r = f(0)")]
+    )
+    assert "==!ZeroDivisionError" in digest(traced, "b")
+    assert "return <<<1 / <<<n===0>>>==!Zero" in digest(traced, "a")
+
+
+async def test_error_inside_another_cells_lambda(traced: Kernel) -> None:
+    await traced.run([cmd("a", "f = lambda n: 1 / n"), cmd("b", "r = f(0)")])
+    assert digest(traced, "b") == (
+        "r = <<<f(0)==!ZeroDivisionError: division by zero>>>"
+    )
+
+
+async def test_rerun_drops_old_values(traced: Kernel) -> None:
+    code = "if flag:\n    a = len('xx')"
+    await traced.run([cmd("f", "flag = True"), cmd("a", code)])
+    assert "===2>>>" in digest(traced, "a")
+    await traced.run([cmd("f", "flag = False")])
+    await traced.run([cmd("a", code)])
+    assert digest(traced, "a") == "if <<<flag===False>>>:\n    a = len('xx')"
+
+
+async def test_loop_shows_last_iteration(traced: Kernel) -> None:
+    await traced.run([cmd("a", "for i in range(3):\n    j = i * 2")])
+    assert "<<<<<<i===2>>> * 2===4>>>" in digest(traced, "a")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            '"""doc"""\nfrom __future__ import annotations\nx: int = 1\n'
+            "def f(a: list[int]) -> int:\n    return a[0]\n"
+            "assert f.__annotations__ == {'a': 'list[int]', 'return': 'int'}"
+        ),
+        "import enum\nclass E(enum.Enum):\n    A = 1\n    B = A + 1\nE.B",
+        (
+            "import dataclasses\n@dataclasses.dataclass\nclass P:\n"
+            "    x: list[int] = dataclasses.field(default_factory=list)\nP().x"
+        ),
+        (
+            "class B:\n    def f(self):\n        return 1\n"
+            "class C(B):\n    def f(self):\n        return super().f()\nC().f()"
+        ),
+        "match [1, 2]:\n    case [a, b] if a < b:\n        r = a + b",
+        "xs = [1]\nxs[0] += 1\ndel xs[0]\na, *b = 1, 2",
+        (
+            "import asyncio\nasync def g(i):\n    await asyncio.sleep(0)\n"
+            "    return i\nawait asyncio.gather(g(1), g(2))"
+        ),
+        "def gen():\n    x = yield 1\n    yield from range(2)\nlist(gen())",
+        "n = 3\nf'{n:>{n}} and {n + 1!r}'",
+        "# nothing but a comment",
+        "x = 1;",
+    ],
+)
+async def test_runs_like_native_code(traced: Kernel, code: str) -> None:
+    await traced.run([cmd("a", code)])
+    assert traced.graph.cells[CellId_t("a")].run_result_status == "success", (
+        traced.stderr if hasattr(traced, "stderr") else None
+    )
+    digest(traced, "a")
+
+
+async def test_modules_and_callables_are_not_reported(traced: Kernel) -> None:
+    await traced.run([cmd("a", "import math\nr = math.sqrt(16)")])
+    assert digest(traced, "a") == "import math\nr = <<<math.sqrt(16)===4.0>>>"
+
+
+async def test_secrets_are_redacted(traced: Kernel) -> None:
+    await traced.run([cmd("a", "api_key = 'sk-123'\nk = api_key")])
+    assert "k = <<<api_key===<redacted>>>>" in digest(traced, "a")
+
+
+async def test_no_trace_comment(traced: Kernel) -> None:
+    await traced.run([cmd("a", "# no-trace\nx = len('ab')")])
+    assert traced.globals["x"] == 2
+    assert digest(traced, "a") is None
+
+
+async def test_native_cell_and_pickling_are_unaffected(
+    traced: Kernel,
+) -> None:
+    import pickle
+
+    await traced.run([cmd("a", "x = len('ab')")])
+    cell = traced.graph.cells[CellId_t("a")]
+    assert not any("_trace" in name for name in cell.body.co_names)
+    for name in ("_trace_statement", "_trace_execution_id"):
+        pickle.loads(pickle.dumps(traced.globals[name]))
+
+
+@pytest.mark.parametrize("enabled", ["0", "1"])
+async def test_persistent_cache_block(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, enabled: str
+) -> None:
+    """A cache hit skips the block, with tracing as without."""
+    monkeypatch.setenv(ENABLE_ENV_VAR, enabled)
+    log = tmp_path / "ran"
+    code = (
+        "with mo.persistent_cache('t', save_path=path):\n"
+        "    open(log, 'a').write('x')\n"
+        "    v = len('abc')"
+    )
+    with mocked_kernel_session() as tk:
+        k = tk.kernel
+        await k.run(
+            [
+                cmd("i", "import marimo as mo"),
+                cmd("p", f"path = {str(tmp_path)!r}\nlog = {str(log)!r}"),
+                cmd("a", code),
+            ]
+        )
+        await k.run([cmd("a", code)])
+        assert k.globals["v"] == 3
+        assert log.read_text() == "x"
+
+
+async def test_agent_sees_trace(traced: Kernel) -> None:
+    from marimo._code_mode._context import AsyncCodeModeContext
+    from marimo._messaging.notebook.document import (
+        NotebookCell,
+        NotebookDocument,
+        notebook_document_context,
+    )
+
+    await traced.run([cmd("a", "x = 2\ny = x * 3")])
+    cell = traced.graph.cells[CellId_t("a")]
+    doc = NotebookDocument(
+        [
+            NotebookCell(
+                id=cell.cell_id, code=cell.code, name="", config=cell.config
+            )
+        ]
+    )
+    with notebook_document_context(doc):
+        view = AsyncCodeModeContext(traced).cells["a"]
+        assert view.trace == "x = 2\ny = <<<<<<x===2>>> * 3===6>>>"
+
+
+async def test_deleted_cells_are_released(traced: Kernel) -> None:
+    from marimo._runtime.commands import DeleteCellCommand
+
+    assert traced.tracer is not None
+    await traced.run([cmd("a", "x = len('ab')")])
+    await traced.delete_cell(DeleteCellCommand(cell_id=CellId_t("a")))
+    assert not traced.tracer._cells
+    assert not traced.tracer._blocks
+
+
+def traces(k: Kernel, cell_id: str) -> list[str | None]:
+    return [
+        op.trace
+        for op in k.stream.operations
+        if isinstance(op, CellTraceNotification) and op.cell_id == cell_id
+    ]
+
+
+@pytest.fixture
+def session_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[str], None]:
+    def set_mode(mode: str) -> None:
+        monkeypatch.setattr("marimo._ast.instrument.get_mode", lambda: mode)
+
+    return set_mode
+
+
+async def test_trace_is_sent_to_the_editor(
+    traced: Kernel, session_mode: Callable[[str], None]
+) -> None:
+    session_mode("edit")
+    await traced.run([cmd("a", "x = len('ab')")])
+    # Cleared while running, then published.
+    assert traces(traced, "a") == [None, "x = <<<len('ab')===2>>>"]
+
+
+async def test_trace_of_a_failed_cell_is_sent(
+    traced: Kernel, session_mode: Callable[[str], None]
+) -> None:
+    session_mode("edit")
+    await traced.run([cmd("a", "1 / 0")])
+    assert "==!ZeroDivisionError" in (traces(traced, "a")[-1] or "")
+
+
+async def test_opting_out_removes_the_sent_trace(
+    traced: Kernel, session_mode: Callable[[str], None]
+) -> None:
+    session_mode("edit")
+    await traced.run([cmd("a", "x = len('ab')")])
+    await traced.run([cmd("a", "# no-trace\nx = len('ab')")])
+    assert traces(traced, "a")[-1] is None
+
+
+async def test_app_viewers_never_receive_traces(
+    traced: Kernel, session_mode: Callable[[str], None]
+) -> None:
+    session_mode("run")
+    await traced.run([cmd("a", "secret = len('ab')")])
+    assert traces(traced, "a") == []
+
+
+def test_session_view_replays_traces_to_editors_only() -> None:
+    view = SessionView()
+    sent = CellTraceNotification(
+        cell_id=CellId_t("a"), code="x", trace="<<<x===1>>>"
+    )
+    view.add_notification(sent)
+    assert sent in view.snapshot_notifications(scope="full")
+    assert sent not in view.snapshot_notifications(scope="host")
+    assert should_filter_operation(sent.name, is_kiosk=True)
+    assert notification_event(None, sent) is None
+    assert notification_event(None, sent, editor_session=True) is not None
+
+    view.add_notification(
+        CellTraceNotification(cell_id=CellId_t("a"), code="x")
+    )
+    assert not view.cell_traces

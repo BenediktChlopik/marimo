@@ -81,6 +81,47 @@ breakpoint.
 python -m pdb your_script.py
 ```
 
+## Tracing runtime values
+
+marimo can record what every expression in a cell evaluated to, or raised.
+Value tracing is off by default. Turn it on with an environment variable:
+
+```bash
+MARIMO_TRACE_VALUES=1 marimo edit notebook.py
+```
+
+A cell that has run then shows a **Code / Trace / Both** switch. The trace is
+the cell's source with each result spliced in, nested down to names,
+attributes and subscripts:
+
+```python
+total = <<<round(<<<<<<price===19.5>>> * <<<quantity===3>>>===58.5>>>, 1)===58.5>>>
+```
+
+`<<<expression===value>>>` is a result, and `<<<expression==!Error: message>>>`
+is an exception. AI agents working in the notebook read the same text as
+`cell.trace`.
+
+To leave one cell untraced, add a `# no-trace` comment to it.
+
+!!! warning
+
+    A trace contains runtime data, which an AI agent may send to its model
+    provider. Values assigned to names that look like secrets are redacted,
+    but this is best-effort: don't trace cells that handle sensitive data.
+
+Keep in mind:
+
+- Pure Python loops that do little work per iteration can run about 20 times
+  slower. Use `# no-trace` on those cells.
+- A loop shows the values of its last iteration.
+- Long values are shortened, and dataframes and arrays show their type and
+  shape.
+- Code that compiles Python bytecode, such as Numba functions, needs
+  `# no-trace`.
+- Traces are shown only in the editor, never to viewers of `marimo run`.
+  Scripts (`python notebook.py`) and test cells are not traced.
+
 ## Debugging with AI
 
 marimo provides built-in integration with AI assistants to help you debug your

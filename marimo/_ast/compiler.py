@@ -235,7 +235,16 @@ def compile_cell(
     carried_imports: list[ImportData] | None = None,
     test_rewrite: bool = False,
     filename: str | None = None,
+    transform: Callable[
+        [ast.Module, ast.Expression, SourcePosition | None], None
+    ]
+    | None = None,
 ) -> CellImpl:
+    """Compile a cell.
+
+    `transform` may edit the body and the trailing expression in place, after
+    all analysis is done and just before they become bytecode.
+    """
     if filename is not None and source_position is None:
         source_position = solve_source_position(
             code,
@@ -331,6 +340,9 @@ def compile_cell(
             LOGGER.warning(
                 "pytest is not installed, skipping assertion rewriting"
             )
+
+    if transform is not None:
+        transform(module, expr, source_position)
 
     flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
     body = ast_compile(

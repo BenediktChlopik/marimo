@@ -1069,6 +1069,23 @@ class ConsoleInputsClearedNotification(
     input_ids: list[str]
 
 
+class CellTraceNotification(Notification, tag="cell-trace"):
+    """A cell's source annotated with the values of its latest run.
+
+    Sent to editors only, while value tracing is enabled.
+
+    Attributes:
+        cell_id: The traced cell.
+        code: The source that ran.
+        trace: The annotated source. None removes the previous trace.
+    """
+
+    name: ClassVar[str] = "cell-trace"
+    cell_id: CellId_t
+    code: str
+    trace: str | None = None
+
+
 class PdbInputNotification(Notification, tag="pdb-input"):
     """Identify the debugger prompt waiting for a command in a failed cell.
 
@@ -1186,6 +1203,7 @@ EditorNotification = (
     | PdbOutputNotification
     | ConsoleInputsClearedNotification
     | PdbInputNotification
+    | CellTraceNotification
     | ActiveLineNotification
     # Consumer
     | ConsumerCapabilitiesNotification

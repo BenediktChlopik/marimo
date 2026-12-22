@@ -36,6 +36,7 @@ with app.setup:
         o.CallbackOutputNotification,
         o.PdbOutputNotification,
         o.PdbInputNotification,
+        o.CellTraceNotification,
         o.FunctionCallResultNotification,
         o.RemoveUIElementsNotification,
         o.UIElementMessageNotification,

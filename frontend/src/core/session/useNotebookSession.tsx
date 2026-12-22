@@ -1,5 +1,6 @@
 /* Copyright 2026 Marimo. All rights reserved. */
 
+import { cellTracesAtom, updateCellTraces } from "../cells/trace-state";
 import { invalidatePackageData } from "@/core/packages/package-data";
 import { atom, useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useEffect, useLayoutEffect, useMemo } from "react";
@@ -128,7 +129,15 @@ export function useNotebookSession(opts: { sessionId: SessionId }) {
         );
         return;
       }
+      case "cell-trace": {
+        const trace = msg.data;
+        store.set(cellTracesAtom, (traces) => updateCellTraces(traces, trace));
+        return;
+      }
+
       case "kernel-ready": {
+        // The session replay that follows restores the retained traces.
+        store.set(cellTracesAtom, new Map());
         const layout = handleKernelReady(msg.data, {
           cells: notebookCells(store.get(notebookAtom)),
           resetCellRuntimes,
