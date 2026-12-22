@@ -28,6 +28,7 @@ import sys
 import threading
 import zlib
 from dataclasses import replace
+from functools import partial
 from types import GeneratorType, ModuleType
 from typing import TYPE_CHECKING, Any, cast
 
@@ -35,11 +36,13 @@ from marimo import _loggers
 from marimo._ast.compiler import cell_id_from_filename, compile_cell
 from marimo._ast.metaprogrammer import (
     ATOMS_TO_TRACE,
-    START_ITERATION_FUNCTION_NAME,
     TRACE_AFTER_EXPRESSION_FUNCTION_NAME,
     TRACE_BEFORE_EXPRESSION_FUNCTION_NAME,
     TRACE_ENTER_REGION_FUNCTION_NAME,
     TRACE_EXECUTION_ID_NAME,
+    TRACE_LOOP_FUNCTION_NAME,
+    TRACE_PEEK_FUNCTION_NAME,
+    TRACE_SAMPLE_FUNCTION_NAME,
     TRACE_START_FUNCTION_FUNCTION_NAME,
     TRACE_STATEMENT_FUNCTION_NAME,
     ASTMetaprogrammer,
@@ -76,6 +79,11 @@ _SECRET = re.compile(
 # A node id is `block << _BLOCK_BITS | counter`; the block identifies the cell
 # and its source, which keeps ids the same across runs and kernel restarts.
 _BLOCK_BITS = 20
+
+# Loop iterations and calls that are traced before the untraced code takes over.
+SAMPLE_BUDGET = 100
+# Iterables whose length says which iteration is the last one.
+_SIZED = (range, list, tuple, str, dict, set, frozenset)
 
 
 # --- values -----------------------------------------------------------------
@@ -161,24 +169,24 @@ class _Statement:
         del stack[self.depth :]
 
 
-class _Hook:
+class _Hook(partial):  # type: ignore[type-arg]
     """A function that instrumented code finds in the kernel's globals.
 
-    Pickles to a do-nothing version, so notebook functions can still be sent
-    to other processes.
+    A `partial`, so that calling it costs no Python frame. Pickles to a
+    do-nothing version, so notebook functions can still be sent to other
+    processes.
     """
 
-    __slots__ = ("fn", "name")
-
-    def __init__(self, name: str, fn: Callable[..., Any]) -> None:
-        self.name = name
-        self.fn = fn
-
-    def __call__(self, *args: Any) -> Any:
-        return self.fn(*args)
+    name: str
 
     def __reduce__(self) -> Any:
         return _detached_hook, (self.name,)
+
+
+def _hook(name: str, fn: Callable[..., Any]) -> _Hook:
+    hook = _Hook(fn)
+    hook.name = name
+    return hook
 
 
 _DETACHED: dict[str, Callable[..., Any]] = {
@@ -189,12 +197,14 @@ _DETACHED: dict[str, Callable[..., Any]] = {
     TRACE_BEFORE_EXPRESSION_FUNCTION_NAME: lambda *_: None,
     TRACE_AFTER_EXPRESSION_FUNCTION_NAME: lambda _, value: value,
     TRACE_ENTER_REGION_FUNCTION_NAME: lambda *_: None,
-    START_ITERATION_FUNCTION_NAME: lambda *_: None,
+    TRACE_SAMPLE_FUNCTION_NAME: lambda _: False,
+    TRACE_LOOP_FUNCTION_NAME: lambda _, iterable: iterable,
+    TRACE_PEEK_FUNCTION_NAME: lambda *_: False,
 }
 
 
 def _detached_hook(name: str) -> _Hook:
-    return _Hook(name, _DETACHED[name])
+    return _hook(name, _DETACHED[name])
 
 
 # --- one cell ---------------------------------------------------------------
@@ -222,6 +232,8 @@ class CellTrace:
         self.bucket = ValueBucket(self._registry)
         self.atoms: set[int] = set()
         self._spans: dict[int, Span] = {}
+        # Per sampled region: [iterations seen, expected total].
+        self.counts: dict[int, list[int]] = {}
 
         # Compile against the same file as the native code, so that tracebacks
         # match: the notebook in run mode and for embedded apps.
@@ -236,6 +248,8 @@ class CellTrace:
             transform=self._transform,
         )
         self.region_of = self._registry.node_to_region
+        assert compiled.body is not None
+        self.filename = compiled.body.co_filename
         self.body = compiled.body
         self.last_expr = compiled.last_expr
 
@@ -253,8 +267,9 @@ class CellTrace:
         for line in self._source.split(b"\n"):
             starts.append(starts[-1] + len(line) + 1)
         # In run mode, positions refer to the notebook file.
-        lines = position.lineno if position else 0
-        cols = position.col_offset if position else 0
+        self._lines = lines = position.lineno if position else 0
+        self._cols = cols = position.col_offset if position else 0
+        self._starts = starts
         for node_id, traced in self._registry.id_to_node.items():
             node = cast("ast.expr", traced)
             if isinstance(node, ATOMS_TO_TRACE):
@@ -269,6 +284,76 @@ class CellTrace:
 
     def clear(self) -> None:
         self.bucket.values.clear()
+        self.counts.clear()
+
+    def locate(self, exc: BaseException) -> int | None:
+        """The expression of this cell that raised, traced or not."""
+        span, tb = None, exc.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            if code.co_filename == self.filename:
+                positions = next(
+                    itertools.islice(
+                        code.co_positions(), tb.tb_lasti // 2, None
+                    )
+                )
+                found = self._offsets(*positions)
+                span = found or span
+            tb = tb.tb_next
+        if span is None:
+            return None
+        # The smallest traced expression around the failing instruction.
+        around = [
+            (end - start, node_id)
+            for node_id, (start, end) in self._spans.items()
+            if start <= span[0]
+            and span[1] <= end
+            and isinstance(self._registry.id_to_node[node_id], ast.expr)
+        ]
+        return min(around)[1] if around else None
+
+    def _offsets(
+        self,
+        lineno: int | None,
+        end_lineno: int | None,
+        col: int | None,
+        end_col: int | None,
+    ) -> Span | None:
+        if (
+            lineno is None
+            or end_lineno is None
+            or col is None
+            or end_col is None
+        ):
+            return None
+        first = lineno - self._lines - 1
+        last = end_lineno - self._lines - 1
+        # Another cell of the same notebook file is outside the source.
+        if not 0 <= first <= last < len(self._starts) - 1:
+            return None
+        return (
+            self._starts[first] + col - self._cols,
+            self._starts[last] + end_col - self._cols,
+        )
+
+    def _sampling_notes(self) -> str:
+        notes = []
+        for region, (seen, total) in sorted(self.counts.items()):
+            traced = SAMPLE_BUDGET + (seen == total)
+            if seen <= traced:
+                continue
+            owner = self._programmer.sampled[region]
+            kind = (
+                "calls"
+                if isinstance(
+                    owner,
+                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda),
+                )
+                else "iterations"
+            )
+            line = cast("ast.expr", owner).lineno - self._lines
+            notes.append(f"\n# line {line}: traced {traced} of {seen} {kind}")
+        return "".join(notes)
 
     def digest(self) -> str:
         results: dict[Span, str] = {}
@@ -284,7 +369,7 @@ class CellTrace:
         text = _annotate(self._source, results)
         if len(text) > MAX_DIGEST:
             text = text[:MAX_DIGEST] + "\n… (truncated)"
-        return text
+        return text + self._sampling_notes()
 
 
 def _unrenderable(tree: ast.AST) -> set[ast.AST]:
@@ -370,9 +455,11 @@ class Tracer:
             TRACE_BEFORE_EXPRESSION_FUNCTION_NAME: self._before,
             TRACE_AFTER_EXPRESSION_FUNCTION_NAME: self._after,
             TRACE_ENTER_REGION_FUNCTION_NAME: self._enter_region,
-            START_ITERATION_FUNCTION_NAME: lambda *_: None,
+            TRACE_SAMPLE_FUNCTION_NAME: self._sample,
+            TRACE_LOOP_FUNCTION_NAME: self._loop,
+            TRACE_PEEK_FUNCTION_NAME: self._peek,
         }
-        self._globals = {name: _Hook(name, fn) for name, fn in hooks.items()}
+        self._globals = {name: _hook(name, fn) for name, fn in hooks.items()}
         self.install(glbls)
 
     def install(self, glbls: MutableGlobals) -> None:
@@ -452,6 +539,32 @@ class Tracer:
 
     # -- hooks --
 
+    def _sample(self, region_id: int) -> bool:
+        trace = self._blocks.get(region_id >> _BLOCK_BITS)
+        if trace is None:
+            return False
+        count = trace.counts.get(region_id)
+        if count is None:
+            trace.counts[region_id] = count = [0, 0]
+        count[0] += 1
+        return count[0] <= SAMPLE_BUDGET or count[0] == count[1]
+
+    def _peek(self, region_id: int, ahead: int) -> bool:
+        """Whether the iteration `ahead` of the counted one is traced."""
+        trace = self._blocks.get(region_id >> _BLOCK_BITS)
+        if trace is None:
+            return False
+        seen, total = trace.counts.get(region_id, (0, 0))
+        number = seen + ahead
+        return number <= SAMPLE_BUDGET or number == total
+
+    def _loop(self, region_id: int, iterable: Any) -> Any:
+        trace = self._blocks.get(region_id >> _BLOCK_BITS)
+        if trace is not None:
+            total = len(iterable) if type(iterable) in _SIZED else 0
+            trace.counts[region_id] = [0, total]
+        return iterable
+
     def _statement(self, node_id: int, run: _Run) -> _Statement:
         return _Statement(self, node_id, run)
 
@@ -496,6 +609,15 @@ class Tracer:
             exc._marimo_traced_run = run.id  # type: ignore[attr-defined]
         except Exception:
             pass
+
+        located = trace.locate(exc)
+        if located is not None and located != node_id:
+            # It raised in untraced code, so the values there are from an
+            # earlier iteration: drop them.
+            region = trace.region_of[located]
+            if trace.counts:
+                trace.bucket.clear_region_tree(run.id, region)
+            node_id = located
 
         def text() -> str:
             message = _clip(demangle_locals_in_text(str(exc)))

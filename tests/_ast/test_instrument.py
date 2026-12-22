@@ -238,6 +238,91 @@ async def test_deleted_cells_are_released(traced: Kernel) -> None:
     assert not traced.tracer._blocks
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (
+            "t = 0\nfor i in range(1000):\n    t = t + i",
+            ("<<<i===999>>>", "# line 2: traced 101 of 1000 iterations"),
+        ),
+        (
+            "i = 0\nwhile i < 1000:\n    i += 1",
+            ("# line 2: traced 100 of 1000 iterations",),
+        ),
+        (
+            "d = {i: -i for i in range(1000)}",
+            ("<<<i===999>>>", "# line 1: traced 101 of 1000 iterations"),
+        ),
+        (
+            "r = [i for i in range(1000) if i % 2]",
+            ("# line 1: traced 101 of 1000 iterations",),
+        ),
+        (
+            "def f(i):\n    return -i\nr = sum(map(f, range(1000)))",
+            ("# line 1: traced 100 of 1000 calls",),
+        ),
+    ],
+)
+async def test_repeated_code_is_sampled(
+    traced: Kernel, code: str, expected: tuple[str, ...]
+) -> None:
+    await traced.run([cmd("a", code)])
+    assert not traced.errors
+    text = digest(traced, "a") or ""
+    for part in expected:
+        assert part in text
+
+
+@pytest.mark.parametrize(
+    ("code", "failure"),
+    [
+        (
+            "for i in range(1000):\n    x = 1 / (500 - i)",
+            "x = <<<1 / (500 - i)==!ZeroDivisionError",
+        ),
+        (
+            "def f(i):\n    return 1 // (500 - i)\nr = [f(i) for i in range(900)]",
+            "return <<<1 // (500 - i)==!ZeroDivisionError",
+        ),
+        (
+            "d = {0: 1}\nr = [d[i // 500] for i in range(1000)]",
+            "r = [<<<d[i // 500]==!KeyError",
+        ),
+        (
+            "i = 0\nwhile 1 / (500 - i):\n    i += 1",
+            "while <<<1 / (500 - i)==!ZeroDivisionError",
+        ),
+    ],
+)
+async def test_failure_after_sampling_is_located(
+    traced: Kernel, code: str, failure: str
+) -> None:
+    await traced.run([cmd("a", code)])
+    # The exact expression, with no values left from an earlier iteration.
+    assert failure in (digest(traced, "a") or "")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "n = 0\ndef f():\n    global n\n    n += 1\nfor _ in range(300):\n    f()\nassert n == 300",
+        "def g():\n    for i in range(500):\n        yield i\nassert sum(g()) == 124750",
+        "def f(x):\n    'docs'\n    return x\nassert [f(i) for i in range(300)][-1] == 299\nassert f.__doc__ == 'docs'",
+        "assert sorted(range(500), key=lambda v: -v)[0] == 499",
+        "r = [j for i in range(200) if i for j in range(i) if j]\nassert len(r) == 19701",
+    ],
+)
+async def test_sampling_keeps_behavior(traced: Kernel, code: str) -> None:
+    await traced.run([cmd("a", code)])
+    assert not traced.errors
+
+
+async def test_compiled_functions_are_not_instrumented(traced: Kernel) -> None:
+    code = "def njit(f):\n    return f\n@njit\ndef f(x):\n    return x + 1\ny = f(1)"
+    await traced.run([cmd("a", code)])
+    assert "return x + 1\n" in (digest(traced, "a") or "")
+
+
 def traces(k: Kernel, cell_id: str) -> list[str | None]:
     return [
         op.trace

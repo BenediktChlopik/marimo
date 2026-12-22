@@ -112,13 +112,17 @@ To leave one cell untraced, add a `# no-trace` comment to it.
 
 Keep in mind:
 
-- Pure Python loops that do little work per iteration can run about 20 times
+- To stay fast, only the first 100 iterations of a loop or comprehension and the
+  first 100 calls of a function are traced; the rest run unchanged. When the
+  length is known, as for a list or `range`, the last iteration is traced too.
+  The end of the trace says how many were traced. Exceptions are reported
+  whenever they happen.
+- Tight loops that do very little per iteration can still run a few times
   slower. Use `# no-trace` on those cells.
-- A loop shows the values of its last iteration.
 - Long values are shortened, and dataframes and arrays show their type and
   shape.
-- Code that compiles Python bytecode, such as Numba functions, needs
-  `# no-trace`.
+- Functions decorated with Numba's `jit` or `njit` are left as they are. Other
+  tools that compile Python bytecode need `# no-trace`.
 - Traces are shown only in the editor, never to viewers of `marimo run`.
   Scripts (`python notebook.py`) and test cells are not traced.
 

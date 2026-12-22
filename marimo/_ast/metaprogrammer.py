@@ -9,6 +9,7 @@ trailing expression.
 from __future__ import annotations
 
 import ast
+import copy
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any, TypeAlias, cast
@@ -26,6 +27,7 @@ class ValueBucket:
     def __init__(self, registry: ASTTraceRegistry) -> None:
         self.registry = registry
         self.values: dict[int, dict[int, str]] = {}
+        self._descendants: dict[int, set[int]] = {}
         self._active_execution_id: int | None = None
         registry.add_node_deletion_hook(self._on_registry_nodes_deleted)
 
@@ -66,7 +68,13 @@ class ValueBucket:
 
     def clear_region_tree(self, execution_id: int, region_id: int) -> None:
         """Clear a region and all of its descendants."""
-        for current in self._region_and_descendants(region_id):
+        # Cached: loops enter a region on every iteration, and the hierarchy
+        # is fixed once the cell is instrumented.
+        found = self._descendants.get(region_id)
+        if found is None:
+            found = self._region_and_descendants(region_id)
+            self._descendants[region_id] = found
+        for current in found:
             self.clear_region(execution_id, current)
 
     def clear_execution(self, execution_id: int) -> None:
@@ -110,7 +118,9 @@ class ValueBucket:
 TRACE_EXECUTION_ID_NAME = "_trace_execution_id"
 TRACE_STATEMENT_FUNCTION_NAME = "_trace_statement"
 TRACE_ENTER_REGION_FUNCTION_NAME = "_trace_enter_region"
-START_ITERATION_FUNCTION_NAME = "_start_iteration"
+TRACE_SAMPLE_FUNCTION_NAME = "_trace_sample"
+TRACE_LOOP_FUNCTION_NAME = "_trace_loop"
+TRACE_PEEK_FUNCTION_NAME = "_trace_peek"
 TRACE_START_FUNCTION_FUNCTION_NAME = "_trace_start_function"
 TRACE_BEFORE_EXPRESSION_FUNCTION_NAME = "_trace_before_expression"
 TRACE_AFTER_EXPRESSION_FUNCTION_NAME = "_trace_after_expression"
@@ -477,6 +487,40 @@ _DOCSTRING_OWNERS = (
 )
 
 
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+# Decorators that compile a function's bytecode, which the hooks would break.
+_COMPILERS = frozenset({"jit", "njit", "vectorize", "guvectorize", "cfunc"})
+
+
+def _is_compiled(node: ast.AST) -> bool:
+    for decorator in getattr(node, "decorator_list", []):
+        target = (
+            decorator.func if isinstance(decorator, ast.Call) else decorator
+        )
+        name = getattr(target, "attr", None) or getattr(target, "id", None)
+        if name in _COMPILERS:
+            return True
+    return False
+
+
+def _can_duplicate(statements: list[ast.stmt]) -> bool:
+    """A `global` or `nonlocal` may not appear a second time after a use."""
+    return not any(
+        isinstance(node, (ast.Global, ast.Nonlocal))
+        for statement in statements
+        for node in ast.walk(statement)
+    )
+
+
+def _hook_call(name: str, args: list[ast.expr], anchor: ast.AST) -> ast.Call:
+    call = ast.Call(
+        func=ast.Name(id=name, ctx=ast.Load()), args=args, keywords=[]
+    )
+    ast.copy_location(call, anchor)
+    return ast.fix_missing_locations(call)
+
+
 def _is_docstring(node: ast.stmt) -> bool:
     return (
         isinstance(node, ast.Expr)
@@ -498,6 +542,8 @@ class ASTMetaprogrammer(ast.NodeTransformer):
         self._root_region: int | None = None
         self._current_region: int | None = None
         self._protected_stmt_ids: set[int] = set()
+        # Regions that run untraced once their budget is spent: id -> node.
+        self.sampled: dict[int, ast.AST] = {}
 
     def visit(self, node: ast.AST) -> Any:
         if isinstance(node, ast.stmt):
@@ -626,6 +672,9 @@ class ASTMetaprogrammer(ast.NodeTransformer):
             self.generic_visit(stmt)
             return stmt
 
+        if _is_compiled(stmt):
+            return stmt
+
         parent_region = self._current_region
         if parent_region is None:
             raise RuntimeError("Statement visited without an active region")
@@ -644,6 +693,19 @@ class ASTMetaprogrammer(ast.NodeTransformer):
 
         # Register the statement, honoring the stable ID carried through deepcopy.
         node_id = self.registry.register_node(stmt, statement_region)
+
+        untraced: list[ast.stmt] | None = None
+        if isinstance(
+            stmt, (*_LOOP_TYPES, ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and _can_duplicate(stmt.body):
+            untraced = copy.deepcopy(stmt.body)
+            if isinstance(stmt, _DOCSTRING_OWNERS) and _is_docstring(
+                stmt.body[0]
+            ):
+                untraced = untraced[1:]
+        test = (
+            copy.deepcopy(stmt.test) if isinstance(stmt, ast.While) else None
+        )
 
         # Detach suites so generic_visit transforms only the header.
         detached = {
@@ -682,10 +744,8 @@ class ASTMetaprogrammer(ast.NodeTransformer):
                         original_value,
                         statement_region,
                         stmt,
-                        start_iteration=(
-                            field == "body" and isinstance(stmt, _LOOP_TYPES)
-                        ),
                         region_role=field,
+                        untraced=untraced if field == "body" else None,
                     ),
                 )
 
@@ -693,6 +753,54 @@ class ASTMetaprogrammer(ast.NodeTransformer):
 
         # Every instrumented statement is wrapped in the runtime context manager.
         wrapped = self._make_statement_wrapper(node_id, stmt)
+
+        # Each entry into a loop restarts its iteration budget.
+        loop_region = next(
+            (r for r, owner in self.sampled.items() if owner is stmt), None
+        )
+        if (
+            isinstance(stmt, (ast.For, ast.AsyncFor))
+            and loop_region is not None
+        ):
+            stmt.iter = _hook_call(
+                TRACE_LOOP_FUNCTION_NAME,
+                [ast.Constant(value=loop_region), stmt.iter],
+                stmt.iter,
+            )
+        elif isinstance(stmt, ast.While) and loop_region is not None:
+            # The condition runs as often as the body, so it is sampled too.
+            assert test is not None
+            stmt.test = ast.copy_location(
+                ast.IfExp(
+                    test=_hook_call(
+                        TRACE_PEEK_FUNCTION_NAME,
+                        [
+                            ast.Constant(value=loop_region),
+                            ast.Constant(value=1),
+                        ],
+                        test,
+                    ),
+                    body=stmt.test,
+                    orelse=test,
+                ),
+                test,
+            )
+            ast.fix_missing_locations(stmt.test)
+            reset = ast.Expr(
+                _hook_call(
+                    TRACE_LOOP_FUNCTION_NAME,
+                    [
+                        ast.Constant(value=loop_region),
+                        ast.Constant(value=None),
+                    ],
+                    stmt,
+                )
+            )
+            return [
+                self._make_region_marker(statement_region, stmt),
+                ast.copy_location(reset, stmt),
+                wrapped,
+            ]
 
         if is_compound:
             return [
@@ -742,8 +850,8 @@ class ASTMetaprogrammer(ast.NodeTransformer):
         parent_region_id: int,
         owner: ast.AST,
         *,
-        start_iteration: bool = False,
         region_role: str = "body",
+        untraced: list[ast.stmt] | None = None,
     ) -> list[ast.stmt]:
         """Create or reuse a lexical region and insert entry instrumentation."""
         if not statements:
@@ -797,36 +905,26 @@ class ASTMetaprogrammer(ast.NodeTransformer):
             index,
             self._make_region_marker(suite_region, region_anchor),
         )
-        index += 1
 
-        if start_iteration:
-            visited.insert(
-                index,
-                self._make_start_iteration_marker(suite_region, region_anchor),
-            )
+        if not untraced:
+            return visited
 
-        return visited
-
-    @staticmethod
-    def _make_start_iteration_marker(
-        region_id: int,
-        anchor: ast.AST,
-    ) -> ast.Expr:
-        marker = ast.Expr(
-            value=ast.Call(
-                func=ast.Name(
-                    id=START_ITERATION_FUNCTION_NAME,
-                    ctx=ast.Load(),
-                ),
-                args=[
-                    ast.Constant(value=region_id),
-                    ast.Name(id=TRACE_EXECUTION_ID_NAME, ctx=ast.Load()),
-                ],
-                keywords=[],
-            )
+        self.sampled[suite_region] = owner
+        # A docstring stays first, outside the branch.
+        start = int(
+            is_docstring_owner and bool(visited) and _is_docstring(visited[0])
         )
-        ast.copy_location(marker, anchor)
-        return ast.fix_missing_locations(marker)
+        branch = ast.If(
+            test=_hook_call(
+                TRACE_SAMPLE_FUNCTION_NAME,
+                [ast.Constant(value=suite_region)],
+                owner,
+            ),
+            body=visited[start:],
+            orelse=untraced,
+        )
+        ast.copy_location(branch, owner)
+        return [*visited[:start], ast.fix_missing_locations(branch)]
 
     @staticmethod
     def _make_region_marker(region_id: int, anchor: ast.AST) -> ast.Expr:
@@ -920,6 +1018,7 @@ class ASTMetaprogrammer(ast.NodeTransformer):
             raise RuntimeError("Expression visited without an active region")
 
         node_id = self.registry.register_node(node, self._current_region)
+        original = copy.deepcopy(node) if self._is_repeated(node) else None
 
         # Visit nested expressions first. The name of a called function is not
         # a value worth recording, but the object of a method call is.
@@ -932,6 +1031,9 @@ class ASTMetaprogrammer(ast.NodeTransformer):
             node.func = func
         else:
             self.generic_visit(node)
+
+        if original is not None:
+            self._sample_repeated(node, original)
 
         if (
             self._trace_breakpoints
@@ -980,6 +1082,79 @@ class ASTMetaprogrammer(ast.NodeTransformer):
         )
         ast.copy_location(after_marker, node)
         return ast.fix_missing_locations(after_marker)
+
+    @staticmethod
+    def _is_repeated(node: ast.expr) -> bool:
+        """Whether part of `node` can run many times per evaluation."""
+        if isinstance(node, ast.Lambda):
+            parts: list[ast.AST] = [node.body]
+        elif isinstance(node, _COMPREHENSIONS):
+            parts = [node]
+        else:
+            return False
+        # A walrus may not be bound twice in a comprehension's scope.
+        return not any(
+            isinstance(child, ast.NamedExpr)
+            for part in parts
+            for child in ast.walk(part)
+        )
+
+    def _sample_repeated(self, node: ast.expr, original: ast.expr) -> None:
+        """Choose between the traced and untraced form of each repeated part."""
+        region = self.registry.register_region(
+            self._current_region, key=self._region_key(node, "repeated")
+        )
+        self.sampled[region] = node
+
+        def branch(
+            traced: ast.expr, untraced: ast.expr, *, counts: bool = False
+        ) -> ast.IfExp:
+            args: list[ast.expr] = [ast.Constant(value=region)]
+            if not counts:
+                args.append(ast.Constant(value=0))
+            chosen = ast.IfExp(
+                test=_hook_call(
+                    TRACE_SAMPLE_FUNCTION_NAME
+                    if counts
+                    else TRACE_PEEK_FUNCTION_NAME,
+                    args,
+                    untraced,
+                ),
+                body=traced,
+                orelse=untraced,
+            )
+            return ast.fix_missing_locations(
+                ast.copy_location(chosen, untraced)
+            )
+
+        if isinstance(node, ast.Lambda):
+            assert isinstance(original, ast.Lambda)
+            node.body = branch(node.body, original.body, counts=True)
+            return
+
+        assert isinstance(node, _COMPREHENSIONS)
+        assert isinstance(original, _COMPREHENSIONS)
+        first = node.generators[0]
+        # One part counts the iterations: the first to run in each of them.
+        counted = bool(first.ifs)
+        first.ifs = [
+            branch(traced, untraced, counts=index == 0)
+            for index, (traced, untraced) in enumerate(
+                zip(first.ifs, original.generators[0].ifs, strict=True)
+            )
+        ]
+        if isinstance(node, ast.DictComp):
+            assert isinstance(original, ast.DictComp)
+            node.key = branch(node.key, original.key, counts=not counted)
+            node.value = branch(node.value, original.value)
+        else:
+            assert not isinstance(original, ast.DictComp)
+            node.elt = branch(node.elt, original.elt, counts=not counted)
+        first.iter = _hook_call(
+            TRACE_LOOP_FUNCTION_NAME,
+            [ast.Constant(value=region), first.iter],
+            first.iter,
+        )
 
     def delete_ast(self, node: ast.AST) -> set[int]:
         """Delete registry entries belonging to an AST subtree."""

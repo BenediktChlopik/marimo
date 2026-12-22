@@ -60,10 +60,12 @@ documentation.
 
 - Traces contain runtime data that an agent may send to its model provider.
   Redaction of secrets goes by variable names and is best-effort.
-- Pure Python loops with little work per iteration can run about 20 times
-  slower.
-- A loop shows the values of its last iteration.
-- Code that compiles Python bytecode, such as Numba, needs `# no-trace`.
+- Only the first 100 iterations of a loop and the first 100 calls of a function
+  are traced, plus the last iteration over a list or `range`. Exceptions are
+  always reported.
+- Tight loops with very little work can still run 1.3 to 4 times slower.
+- Code that compiles Python bytecode needs `# no-trace`, except Numba's `jit`
+  and `njit`.
 - `python notebook.py` and test cells are not traced. `marimo run` never sends
   traces to viewers.
 - With tracing on, `mo.cache`-decorated functions hash differently.
