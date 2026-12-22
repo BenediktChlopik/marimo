@@ -112,13 +112,13 @@ To leave one cell untraced, add a `# no-trace` comment to it.
 
 Keep in mind:
 
-- To stay fast, only the first 100 iterations of a loop or comprehension and the
-  first 100 calls of a function are traced; the rest run unchanged. When the
-  length is known, as for a list or `range`, the last iteration is traced too.
-  The end of the trace says how many were traced. Exceptions are reported
+- To stay close to untraced speed, only the first 100 iterations of a loop or
+  comprehension and the first 100 calls of a function are traced; the rest run
+  your code unchanged. Nested loops trace fewer (10, then 3, then 1 per entry).
+  The end of the trace says where this happened. Exceptions are reported
   whenever they happen.
-- Tight loops that do very little per iteration can still run a few times
-  slower. Use `# no-trace` on those cells.
+- A function that does almost nothing per call can still be up to 1.5 times
+  slower. `async for` loops and async comprehensions are traced in full.
 - Long values are shortened, and dataframes and arrays show their type and
   shape.
 - Functions decorated with Numba's `jit` or `njit` are left as they are. Other

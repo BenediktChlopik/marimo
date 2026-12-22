@@ -27,6 +27,7 @@ import reprlib
 import sys
 import threading
 import zlib
+from collections import defaultdict
 from dataclasses import replace
 from functools import partial
 from types import GeneratorType, ModuleType
@@ -36,15 +37,19 @@ from marimo import _loggers
 from marimo._ast.compiler import cell_id_from_filename, compile_cell
 from marimo._ast.metaprogrammer import (
     ATOMS_TO_TRACE,
+    BUDGETS,
     TRACE_AFTER_EXPRESSION_FUNCTION_NAME,
     TRACE_BEFORE_EXPRESSION_FUNCTION_NAME,
     TRACE_ENTER_REGION_FUNCTION_NAME,
     TRACE_EXECUTION_ID_NAME,
-    TRACE_LOOP_FUNCTION_NAME,
-    TRACE_PEEK_FUNCTION_NAME,
-    TRACE_SAMPLE_FUNCTION_NAME,
+    TRACE_HEAD_FUNCTION_NAME,
+    TRACE_ITER_FUNCTION_NAME,
+    TRACE_LEFT_NAME,
+    TRACE_SEGMENTS_FUNCTION_NAME,
     TRACE_START_FUNCTION_FUNCTION_NAME,
     TRACE_STATEMENT_FUNCTION_NAME,
+    TRACE_TAKE_FUNCTION_NAME,
+    TRACE_TICKS_FUNCTION_NAME,
     ASTMetaprogrammer,
     ValueBucket,
 )
@@ -55,7 +60,7 @@ from marimo._runtime.context.utils import get_mode
 from marimo._runtime.scratch import SCRATCH_CELL_ID
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from marimo._ast.cell import CellImpl, SourcePosition
     from marimo._runtime.executor import Executor
@@ -80,9 +85,7 @@ _SECRET = re.compile(
 # and its source, which keeps ids the same across runs and kernel restarts.
 _BLOCK_BITS = 20
 
-# Loop iterations and calls that are traced before the untraced code takes over.
-SAMPLE_BUDGET = 100
-# Iterables whose length says which iteration is the last one.
+# Iterables whose length can be reported next to the traced count.
 _SIZED = (range, list, tuple, str, dict, set, frozenset)
 
 
@@ -197,9 +200,13 @@ _DETACHED: dict[str, Callable[..., Any]] = {
     TRACE_BEFORE_EXPRESSION_FUNCTION_NAME: lambda *_: None,
     TRACE_AFTER_EXPRESSION_FUNCTION_NAME: lambda _, value: value,
     TRACE_ENTER_REGION_FUNCTION_NAME: lambda *_: None,
-    TRACE_SAMPLE_FUNCTION_NAME: lambda _: False,
-    TRACE_LOOP_FUNCTION_NAME: lambda _, iterable: iterable,
-    TRACE_PEEK_FUNCTION_NAME: lambda *_: False,
+    TRACE_TAKE_FUNCTION_NAME: lambda _: False,
+    TRACE_ITER_FUNCTION_NAME: lambda _, iterable: iter(iterable),
+    TRACE_HEAD_FUNCTION_NAME: lambda *_: (),
+    TRACE_TICKS_FUNCTION_NAME: lambda *_: (),
+    TRACE_SEGMENTS_FUNCTION_NAME: lambda _, iterable, __: (
+        (False, iter(iterable)),
+    ),
 }
 
 
@@ -232,8 +239,9 @@ class CellTrace:
         self.bucket = ValueBucket(self._registry)
         self.atoms: set[int] = set()
         self._spans: dict[int, Span] = {}
-        # Per sampled region: [iterations seen, expected total].
-        self.counts: dict[int, list[int]] = {}
+        # Sampled regions that used up a budget, and known iterable lengths.
+        self.exhausted: dict[int, int] = {}
+        self.totals: dict[int, int] = {}
 
         # Compile against the same file as the native code, so that tracebacks
         # match: the notebook in run mode and for embedded apps.
@@ -284,7 +292,44 @@ class CellTrace:
 
     def clear(self) -> None:
         self.bucket.values.clear()
-        self.counts.clear()
+        self.exhausted.clear()
+        self.totals.clear()
+
+    def calls(self) -> list[int]:
+        """Regions whose budget counts calls: functions and lambdas."""
+        return [
+            region
+            for region, owner in self._programmer.sampled.items()
+            if isinstance(
+                owner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            )
+        ]
+
+    def forget_around(self, node_id: int) -> None:
+        """Drop the values of the loop or function around `node_id`.
+
+        It failed in untraced code, so they are from an earlier iteration.
+        """
+        start, end = self._spans[node_id]
+        around = [
+            (stop - begin, begin, stop)
+            for begin, stop in map(self._owner_span, self._programmer.sampled)
+            if begin <= start and end <= stop
+        ]
+        if not around:
+            return
+        _, begin, stop = min(around)
+        for values in self.bucket.values.values():
+            for other in list(values):
+                span = self._spans.get(other)
+                if span and begin <= span[0] and span[1] <= stop:
+                    del values[other]
+
+    def _owner_span(self, region: int) -> Span:
+        node = cast("ast.expr", self._programmer.sampled[region])
+        return self._offsets(
+            node.lineno, node.end_lineno, node.col_offset, node.end_col_offset
+        ) or (0, 0)
 
     def locate(self, exc: BaseException) -> int | None:
         """The expression of this cell that raised, traced or not."""
@@ -338,21 +383,18 @@ class CellTrace:
 
     def _sampling_notes(self) -> str:
         notes = []
-        for region, (seen, total) in sorted(self.counts.items()):
-            traced = SAMPLE_BUDGET + (seen == total)
-            if seen <= traced:
+        calls = set(self.calls())
+        for region, budget in sorted(self.exhausted.items()):
+            total = self.totals.get(region)
+            if total is not None and total <= budget:
                 continue
-            owner = self._programmer.sampled[region]
-            kind = (
-                "calls"
-                if isinstance(
-                    owner,
-                    (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda),
-                )
-                else "iterations"
+            owner = cast("ast.expr", self._programmer.sampled[region])
+            kind = "calls" if region in calls else "iterations"
+            of = "" if total is None else f" of {total}"
+            notes.append(
+                f"\n# line {owner.lineno - self._lines}: "
+                f"traced the first {budget}{of} {kind}"
             )
-            line = cast("ast.expr", owner).lineno - self._lines
-            notes.append(f"\n# line {line}: traced {traced} of {seen} {kind}")
         return "".join(notes)
 
     def digest(self) -> str:
@@ -449,15 +491,19 @@ class Tracer:
         self._blocks: dict[int, CellTrace] = {}
         # Set while a value is summarized: its `__repr__` may be instrumented.
         self._local = threading.local()
+        # Traced calls that each function may still make.
+        self._left: defaultdict[int, int] = defaultdict(int)
         hooks: dict[str, Callable[..., Any]] = {
             TRACE_START_FUNCTION_FUNCTION_NAME: lambda *_: _Run(),
             TRACE_STATEMENT_FUNCTION_NAME: self._statement,
             TRACE_BEFORE_EXPRESSION_FUNCTION_NAME: self._before,
             TRACE_AFTER_EXPRESSION_FUNCTION_NAME: self._after,
             TRACE_ENTER_REGION_FUNCTION_NAME: self._enter_region,
-            TRACE_SAMPLE_FUNCTION_NAME: self._sample,
-            TRACE_LOOP_FUNCTION_NAME: self._loop,
-            TRACE_PEEK_FUNCTION_NAME: self._peek,
+            TRACE_TAKE_FUNCTION_NAME: self._take,
+            TRACE_ITER_FUNCTION_NAME: self._iter,
+            TRACE_HEAD_FUNCTION_NAME: self._head,
+            TRACE_TICKS_FUNCTION_NAME: self._ticks,
+            TRACE_SEGMENTS_FUNCTION_NAME: self._segments,
         }
         self._globals = {name: _hook(name, fn) for name, fn in hooks.items()}
         self.install(glbls)
@@ -465,6 +511,7 @@ class Tracer:
     def install(self, glbls: MutableGlobals) -> None:
         """Make the hooks visible to instrumented code."""
         glbls.update(self._globals)
+        glbls[TRACE_LEFT_NAME] = self._left
         glbls.setdefault(TRACE_EXECUTION_ID_NAME, _Run())
 
     def wrap(self, executor: Executor) -> Executor:
@@ -479,6 +526,10 @@ class Tracer:
         trace = self._cells.get(cell.cell_id)
         if trace is not None:
             trace.clear()
+            self._refill(trace)
+
+    def _refill(self, trace: CellTrace) -> None:
+        self._left.update(dict.fromkeys(trace.calls(), BUDGETS[0]))
 
     def forget(self, cell_id: CellId_t) -> None:
         """Release the trace of a cell that was deleted or replaced."""
@@ -511,6 +562,7 @@ class Tracer:
             self._cells[cell_id] = trace = self._compile(cell)
             if trace is not None:
                 self._blocks[trace.block] = trace
+                self._refill(trace)
         trace = self._cells[cell_id]
         if trace is None:
             return cell
@@ -539,31 +591,46 @@ class Tracer:
 
     # -- hooks --
 
-    def _sample(self, region_id: int) -> bool:
-        trace = self._blocks.get(region_id >> _BLOCK_BITS)
-        if trace is None:
-            return False
-        count = trace.counts.get(region_id)
-        if count is None:
-            trace.counts[region_id] = count = [0, 0]
-        count[0] += 1
-        return count[0] <= SAMPLE_BUDGET or count[0] == count[1]
+    def _trace_of(self, region_id: int) -> CellTrace | None:
+        return self._blocks.get(region_id >> _BLOCK_BITS)
 
-    def _peek(self, region_id: int, ahead: int) -> bool:
-        """Whether the iteration `ahead` of the counted one is traced."""
-        trace = self._blocks.get(region_id >> _BLOCK_BITS)
-        if trace is None:
-            return False
-        seen, total = trace.counts.get(region_id, (0, 0))
-        number = seen + ahead
-        return number <= SAMPLE_BUDGET or number == total
+    def _take(self, region_id: int) -> bool:
+        """Use up one traced call."""
+        trace = self._trace_of(region_id)
+        left = max(self._left[region_id] - 1, 0)
+        self._left[region_id] = left
+        if trace is not None and not left:
+            trace.exhausted[region_id] = BUDGETS[0]
+        return trace is not None
 
-    def _loop(self, region_id: int, iterable: Any) -> Any:
-        trace = self._blocks.get(region_id >> _BLOCK_BITS)
-        if trace is not None:
-            total = len(iterable) if type(iterable) in _SIZED else 0
-            trace.counts[region_id] = [0, total]
-        return iterable
+    def _iter(self, region_id: int, iterable: Any) -> Any:
+        iterator = iter(iterable)
+        trace = self._trace_of(region_id)
+        if trace is not None and type(iterable) in _SIZED:
+            trace.totals[region_id] = len(iterable)
+        return iterator
+
+    def _head(
+        self, region_id: int, iterator: Any, budget: int
+    ) -> Iterator[Any]:
+        """The items to trace. Takes no more from `iterator` than it yields."""
+        for number, item in zip(range(1, budget + 1), iterator, strict=False):
+            trace = self._trace_of(region_id)
+            if number == budget and trace is not None:
+                trace.exhausted[region_id] = budget
+            yield item
+
+    def _ticks(self, region_id: int, budget: int) -> Iterator[Any]:
+        return self._head(region_id, itertools.repeat(None), budget)
+
+    def _segments(
+        self, region_id: int, iterable: Any, budget: int
+    ) -> tuple[tuple[bool, Any], ...]:
+        iterator = self._iter(region_id, iterable)
+        return (
+            (True, self._head(region_id, iterator, budget)),
+            (False, iterator),
+        )
 
     def _statement(self, node_id: int, run: _Run) -> _Statement:
         return _Statement(self, node_id, run)
@@ -612,11 +679,7 @@ class Tracer:
 
         located = trace.locate(exc)
         if located is not None and located != node_id:
-            # It raised in untraced code, so the values there are from an
-            # earlier iteration: drop them.
-            region = trace.region_of[located]
-            if trace.counts:
-                trace.bucket.clear_region_tree(run.id, region)
+            trace.forget_around(located)
             node_id = located
 
         def text() -> str:

@@ -243,23 +243,23 @@ async def test_deleted_cells_are_released(traced: Kernel) -> None:
     [
         (
             "t = 0\nfor i in range(1000):\n    t = t + i",
-            ("<<<i===999>>>", "# line 2: traced 101 of 1000 iterations"),
+            ("# line 2: traced the first 100 of 1000 iterations",),
         ),
         (
             "i = 0\nwhile i < 1000:\n    i += 1",
-            ("# line 2: traced 100 of 1000 iterations",),
+            ("# line 2: traced the first 100 iterations",),
         ),
         (
             "d = {i: -i for i in range(1000)}",
-            ("<<<i===999>>>", "# line 1: traced 101 of 1000 iterations"),
+            ("# line 1: traced the first 100 of 1000 iterations",),
         ),
         (
             "r = [i for i in range(1000) if i % 2]",
-            ("# line 1: traced 101 of 1000 iterations",),
+            ("# line 1: traced the first 100 of 1000 iterations",),
         ),
         (
             "def f(i):\n    return -i\nr = sum(map(f, range(1000)))",
-            ("# line 1: traced 100 of 1000 calls",),
+            ("# line 1: traced the first 100 calls",),
         ),
     ],
 )
@@ -391,3 +391,33 @@ def test_session_view_replays_traces_to_editors_only() -> None:
         CellTraceNotification(cell_id=CellId_t("a"), code="x")
     )
     assert not view.cell_traces
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "out = []\nfor i in range(500):\n    if i == 7:\n        continue\n    if i == 400:\n        break\n    out.append(i)\nelse:\n    out.append('else')\nr = (out, i)",
+        "for i in range(500):\n    pass\nelse:\n    r = ('else', i)",
+        "for i in range(50):\n    if i == 3:\n        break\nelse:\n    i = 'else'\nr = i",
+        "r = list(range(5))\nfor x in r:\n    if x < 700:\n        r.append(x + 5)",
+        "it = iter(range(500))\nfor x in it:\n    if x == 99:\n        break\nr = next(it)",
+        "it = iter(range(500))\nfor x in it:\n    if x == 100:\n        break\nr = next(it)",
+        "i = n = 0\nwhile i < 500:\n    i += 1\n    if i % 2:\n        continue\n    n += i\nelse:\n    n += 1000\nr = (i, n)",
+        "i = 0\nwhile True:\n    i += 1\n    if i == 300:\n        break\nelse:\n    i = -1\nr = i",
+        "def f():\n    for i in range(500):\n        for j in range(500):\n            if j == 200:\n                return i, j\nr = f()",
+        "class A:\n    y = 2\n    for i in range(300):\n        y += 1\n    z = [i for i in range(300)]\nr = (A.y, A.z[-1], sorted(n for n in vars(A) if n[0] != '_'))",
+        "def f(n):\n    for i in range(3):\n        if n:\n            return f(n - 1)\n    return 'done'\nr = f(150)",
+        "def g():\n    for i in range(300):\n        yield i\na, b = g(), g()\nr = [(next(a), next(b)) for _ in range(250)]",
+        "r = ({i % 7 for i in range(500)}, {i: i for i in range(500) if i % 2 if i % 3}, [(i, j) for i in range(300) for j in range(2)])",
+        "seen = []\ng = (seen.append(i) for i in range(500))\nfirst = len(seen)\nlist(g)\nr = (first, len(seen))",
+        "d = {}\nfor d[len(d)], v in enumerate(range(300)):\n    pass\nr = d",
+    ],
+)
+async def test_sampled_loops_match_native_results(
+    traced: Kernel, code: str
+) -> None:
+    native: dict[str, object] = {}
+    exec(code, native)
+    await traced.run([cmd("a", code)])
+    assert not traced.errors
+    assert traced.globals["r"] == native["r"]
