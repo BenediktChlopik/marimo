@@ -305,12 +305,12 @@ class CellTrace:
             )
         ]
 
-    def forget_around(self, node_id: int) -> None:
-        """Drop the values of the loop or function around `node_id`.
+    def forget_around(self, span: Span) -> None:
+        """Drop the values of the loop or function around `span`.
 
         It failed in untraced code, so they are from an earlier iteration.
         """
-        start, end = self._spans[node_id]
+        start, end = span
         around = [
             (stop - begin, begin, stop)
             for begin, stop in map(self._owner_span, self._programmer.sampled)
@@ -321,8 +321,8 @@ class CellTrace:
         _, begin, stop = min(around)
         for values in self.bucket.values.values():
             for other in list(values):
-                span = self._spans.get(other)
-                if span and begin <= span[0] and span[1] <= stop:
+                inner = self._spans.get(other)
+                if inner and begin <= inner[0] and inner[1] <= stop:
                     del values[other]
 
     def _owner_span(self, region: int) -> Span:
@@ -331,9 +331,9 @@ class CellTrace:
             node.lineno, node.end_lineno, node.col_offset, node.end_col_offset
         ) or (0, 0)
 
-    def locate(self, exc: BaseException) -> int | None:
-        """The expression of this cell that raised, traced or not."""
-        span, tb = None, exc.__traceback__
+    def frames(self, exc: BaseException) -> list[Span]:
+        """Where each of this cell's frames was, outermost first."""
+        spans, tb = [], exc.__traceback__
         while tb is not None:
             code = tb.tb_frame.f_code
             if code.co_filename == self.filename:
@@ -342,12 +342,14 @@ class CellTrace:
                         code.co_positions(), tb.tb_lasti // 2, None
                     )
                 )
-                found = self._offsets(*positions)
-                span = found or span
+                span = self._offsets(*positions)
+                if span is not None:
+                    spans.append(span)
             tb = tb.tb_next
-        if span is None:
-            return None
-        # The smallest traced expression around the failing instruction.
+        return spans
+
+    def locate(self, span: Span) -> int | None:
+        """The smallest traced expression around `span`."""
         around = [
             (end - start, node_id)
             for node_id, (start, end) in self._spans.items()
@@ -493,6 +495,7 @@ class Tracer:
         self._local = threading.local()
         # Traced calls that each function may still make.
         self._left: defaultdict[int, int] = defaultdict(int)
+        self._wrapped: TracingExecutor | None = None
         hooks: dict[str, Callable[..., Any]] = {
             TRACE_START_FUNCTION_FUNCTION_NAME: lambda *_: _Run(),
             TRACE_STATEMENT_FUNCTION_NAME: self._statement,
@@ -515,7 +518,9 @@ class Tracer:
         glbls.setdefault(TRACE_EXECUTION_ID_NAME, _Run())
 
     def wrap(self, executor: Executor) -> Executor:
-        return TracingExecutor(self, executor)
+        if self._wrapped is None:
+            self._wrapped = TracingExecutor(self, executor)
+        return self._wrapped
 
     def clear(self, cell: CellImpl, _ctx: Any = None) -> None:
         """Pre-execution hook: drop the values of the cell's last run.
@@ -677,9 +682,11 @@ class Tracer:
         except Exception:
             pass
 
-        located = trace.locate(exc)
+        frames = trace.frames(exc)
+        located = trace.locate(frames[-1]) if frames else None
         if located is not None and located != node_id:
-            trace.forget_around(located)
+            for span in frames:
+                trace.forget_around(span)
             node_id = located
 
         def text() -> str:
@@ -779,8 +786,14 @@ def _publish(cell: CellImpl, tracer: Tracer | None) -> None:
         LOGGER.debug("Failed to publish a trace: %r", e)
 
 
-def create_tracer(glbls: MutableGlobals) -> Tracer | None:
-    """The kernel's tracer, or None when tracing is off."""
-    if os.environ.get(ENABLE_ENV_VAR, "").lower() not in ("1", "true"):
-        return None
-    return Tracer(glbls)
+def clear_published_trace(cell: CellImpl) -> None:
+    """Remove a cell's trace from the editor."""
+    _publish(cell, None)
+
+
+def tracing_enabled(configured: bool) -> bool:
+    """Whether the setting or the environment variable asks for tracing."""
+    return configured or os.environ.get(ENABLE_ENV_VAR, "").lower() in (
+        "1",
+        "true",
+    )

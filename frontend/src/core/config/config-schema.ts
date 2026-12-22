@@ -134,6 +134,7 @@ export const UserConfigSchema = z
         on_cell_change: z.enum(["lazy", "autorun"]).prefault("autorun"),
         auto_reload: z.enum(["off", "lazy", "autorun"]).prefault("off"),
         reactive_tests: z.boolean().prefault(true),
+        trace_values: z.boolean().prefault(false),
         watcher_on_save: z.enum(["lazy", "autorun"]).prefault("lazy"),
         sql_default_limit: z.number().int().nullable().optional(),
         default_sql_output: z.enum(VALID_SQL_OUTPUT_FORMATS).prefault("auto"),

@@ -154,6 +154,12 @@ class RuntimeConfig(Config, kw_only=True):
             description="If `True`, automatically run pytest on cells containing only test functions and test classes."
         ),
     ] = True
+    trace_values: Annotated[
+        bool,
+        Meta(
+            description="if `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable."
+        ),
+    ] = False
     on_cell_change: Annotated[
         OnCellChangeType,
         Meta(

@@ -84,11 +84,22 @@ python -m pdb your_script.py
 ## Tracing runtime values
 
 marimo can record what every expression in a cell evaluated to, or raised.
-Value tracing is off by default. Turn it on with an environment variable:
+Value tracing is off by default. Turn it on with **Trace values** in the user
+settings, under **Runtime**, or with an environment variable:
 
 ```bash
 MARIMO_TRACE_VALUES=1 marimo edit notebook.py
 ```
+
+The setting applies to each cell the next time it runs, and turning it off
+removes the traces shown. It can also go in your `marimo.toml`:
+
+```toml
+[runtime]
+trace_values = true
+```
+
+While the environment variable is set, tracing stays on.
 
 A cell that has run then shows a **Code / Trace / Both** switch. The trace is
 the cell's source with each result spliced in, nested down to names,

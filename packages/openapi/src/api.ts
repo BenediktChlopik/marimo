@@ -6686,6 +6686,11 @@ export interface components {
        */
       std_stream_max_bytes: number;
       /**
+       * @description if `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable.
+       * @default false
+       */
+      trace_values: boolean;
+      /**
        * @description how to handle file changes when saving. `"lazy"` marks affected cells as stale, `"autorun"` automatically runs affected cells.
        * @default lazy
        * @enum {unknown}

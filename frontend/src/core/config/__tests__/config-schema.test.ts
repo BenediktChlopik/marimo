@@ -161,6 +161,7 @@ test("default UserConfig - empty", () => {
         "reactive_tests": true,
         "serve_cached_sessions_in_apps": false,
         "show_tracebacks": false,
+        "trace_values": false,
         "watcher_on_save": "lazy",
       },
       "save": {
@@ -293,6 +294,7 @@ test("default UserConfig - one level", () => {
         "reactive_tests": true,
         "serve_cached_sessions_in_apps": false,
         "show_tracebacks": false,
+        "trace_values": false,
         "watcher_on_save": "lazy",
       },
       "save": {

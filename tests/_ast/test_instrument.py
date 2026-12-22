@@ -7,7 +7,10 @@ import pytest
 
 from marimo._ast.instrument import ENABLE_ENV_VAR
 from marimo._messaging.notification import CellTraceNotification
-from marimo._runtime.commands import ExecuteCellCommand
+from marimo._runtime.commands import (
+    ExecuteCellCommand,
+    UpdateUserConfigCommand,
+)
 from marimo._server.api.endpoints.ws.notification_filter import (
     should_filter_operation,
 )
@@ -46,7 +49,13 @@ def traced(
         yield tk.kernel
 
 
-def test_off_by_default(k: Kernel) -> None:
+@pytest.fixture
+def untraced_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENABLE_ENV_VAR, raising=False)
+
+
+def test_off_by_default(untraced_env: None, k: Kernel) -> None:
+    del untraced_env
     assert k.tracer is None
 
 
@@ -421,3 +430,34 @@ async def test_sampled_loops_match_native_results(
     await traced.run([cmd("a", code)])
     assert not traced.errors
     assert traced.globals["r"] == native["r"]
+
+
+async def test_failure_drops_the_callers_stale_values(traced: Kernel) -> None:
+    code = (
+        "def inv(x):\n    return 1 / (500 - x)\n"
+        "r = [inv(n) for n in range(1000)]"
+    )
+    await traced.run([cmd("a", code)])
+    text = digest(traced, "a") or ""
+    assert "return <<<1 / (500 - x)==!ZeroDivisionError" in text
+    assert "r = [inv(n) for n in range(1000)]" in text
+
+
+async def test_setting_switches_tracing(untraced_env: None, k: Kernel) -> None:
+    del untraced_env
+
+    async def set_tracing(enabled: bool) -> None:
+        config = k.user_config.to_dict()
+        config["runtime"]["trace_values"] = enabled
+        await k.handle_message(UpdateUserConfigCommand(config=config))
+
+    # The executor is in use before the setting changes.
+    await k.run([cmd("a", "x = 0")])
+    await set_tracing(True)
+    await k.run([cmd("a", "x = 1\ny = x + 1")])
+    assert digest(k, "a") == "x = 1\ny = <<<<<<x===1>>> + 1===2>>>"
+
+    await set_tracing(False)
+    assert k.tracer is None
+    await k.run([cmd("a", "x = 2")])
+    assert k.globals["x"] == 2

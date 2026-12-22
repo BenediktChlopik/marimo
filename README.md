@@ -30,7 +30,8 @@ make fe && make py
 MARIMO_TRACE_VALUES=1 marimo edit notebook.py
 ```
 
-Tracing is off unless `MARIMO_TRACE_VALUES` is `1` or `true`. A `# no-trace`
+Tracing is off by default. Turn it on with **Trace values** in the user settings
+(under **Runtime**) or by setting `MARIMO_TRACE_VALUES` to `1`. A `# no-trace`
 comment turns it off for one cell.
 
 ## What changed
