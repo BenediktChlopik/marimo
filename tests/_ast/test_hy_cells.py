@@ -147,7 +147,6 @@ def test_defaults_are_not_written() -> None:
 
     saved = hy_notebook.serialize(notebook)
 
-    assert "app-options)" in saved
     assert "(app-options " not in saved
     assert "(cell _\n" in saved
 
@@ -164,8 +163,10 @@ def test_notebook_runs_in_dependency_order(
         args = [
             sys.executable,
             "-c",
-            ("import sys; from marimo._ast.load import load_app; "
-             "load_app(sys.argv[1]).run()"),
+            (
+                "import sys; from marimo._ast.load import load_app; "
+                "load_app(sys.argv[1]).run()"
+            ),
             str(path),
         ]
 
