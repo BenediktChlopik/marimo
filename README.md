@@ -27,7 +27,6 @@ git clone https://github.com/BenediktChlopik/marimo
 cd marimo
 uv venv && source .venv/bin/activate
 make fe
-uv venv
 make py
 MARIMO_TRACE_VALUES=1 .venv/bin/marimo edit notebook.py
 ```
