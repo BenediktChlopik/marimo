@@ -184,7 +184,7 @@ class OSFileSystem(FileSystem):
         self, path: str, stat: os.stat_result | None = None
     ) -> bool:
         file_path = Path(path)
-        if file_path.suffix not in (".py", ".md", ".qmd"):
+        if file_path.suffix not in (".py", ".md", ".qmd", ".hy"):
             return False
 
         try:
@@ -247,6 +247,10 @@ class OSFileSystem(FileSystem):
             converter = MarimoConvert.from_ir(ir)
             if full_path.suffix in (".md", ".qmd"):
                 notebook_code = converter.to_markdown(full_path.name)
+            elif full_path.suffix == ".hy":
+                from marimo._convert.hy_notebook import serialize
+
+                notebook_code = serialize(ir)
             else:
                 notebook_code = converter.to_py()
             full_path.write_text(notebook_code, encoding="utf-8")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import functools
 import inspect
 import linecache
@@ -22,6 +23,7 @@ from marimo._ast.cell import (
     SourcePosition,
 )
 from marimo._ast.dedent import smart_dedent
+from marimo._ast.hy_cells import hy_source, translate
 from marimo._ast.names import SETUP_CELL_NAME, TOPLEVEL_CELL_PREFIX
 from marimo._ast.pytest import has_fixture_decorator
 from marimo._ast.transformers import ContainedExtractWithBlock
@@ -260,6 +262,9 @@ def compile_cell(
     #     https://github.com/marimo-team/marimo/issues/1546
     code = code.replace("\u00a0", " ")
     module = module_compile(code)
+    hy_literal = hy_source(module)
+    if hy_literal is not None:
+        module = translate(hy_literal, semicolon=ends_with_semicolon(code))
 
     if not module.body:
         # either empty code or just comments
@@ -295,7 +300,9 @@ def compile_cell(
     final_expr = module.body[-1]
     # Compile again as an effective copy since copying directly seems slow and
     # error prone.
-    original_module = module_compile(code)
+    original_module = (
+        module_compile(code) if hy_literal is None else copy.deepcopy(module)
+    )
     # Use final expression if it exists doesn't end in a
     # semicolon. Evaluates expression to "None" otherwise.
     if isinstance(final_expr, ast.Expr) and not ends_with_semicolon(code):
@@ -387,7 +394,8 @@ def compile_cell(
         code=code,
         mod=original_module,
         defs=nonlocals,
-        refs=v.refs,
+        # A Hy cell still calls `mo` as far as a `.py` notebook is concerned.
+        refs=v.refs if hy_literal is None else v.refs | {"mo"},
         sql_refs=v.sql_refs,
         temporaries=temporaries,
         closed_over_temporaries=closed_over_temporaries,

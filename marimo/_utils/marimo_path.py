@@ -40,7 +40,7 @@ class MarimoPath:
     def validate(self) -> None:
         if not self.is_valid():
             raise ValueError(
-                f"File {self.path} is not a Python or Markdown file."
+                f"File {self.path} is not a Python, Markdown, or Hy file."
             )
 
     @staticmethod
@@ -52,10 +52,13 @@ class MarimoPath:
             return False
 
     def is_valid(self) -> bool:
-        return self.is_python() or self.is_markdown()
+        return self.is_python() or self.is_markdown() or self.is_hy()
 
     def is_python(self) -> bool:
         return self.path.suffix == ".py"
+
+    def is_hy(self) -> bool:
+        return self.path.suffix == ".hy"
 
     def is_markdown(self) -> bool:
         allowed = {".md", ".markdown", ".qmd"}

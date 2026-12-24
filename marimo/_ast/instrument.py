@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from marimo import _loggers
 from marimo._ast.compiler import cell_id_from_filename, compile_cell
+from marimo._ast.hy_cells import hy_source
 from marimo._ast.metaprogrammer import (
     ATOMS_TO_TRACE,
     BUDGETS,
@@ -560,6 +561,9 @@ class Tracer:
         """The cell with instrumented code, or the cell itself."""
         cell_id = cell.cell_id
         if cell.body is None or cell._test or cell_id == SCRATCH_CELL_ID:
+            return cell
+        # Instrumenting a Hy cell's Python source would replace its code.
+        if hy_source(ast.parse(cell.code)) is not None:
             return cell
         if self._code.get(cell_id) != cell.code:
             self.forget(cell_id)

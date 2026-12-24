@@ -309,7 +309,7 @@ def _create_tmp_file_from_content(
         name = default_filename.stem if infer_suffix else default_filename.name
 
     filename = Path(name)
-    if infer_suffix and filename.suffix not in (".py", ".md", ".qmd"):
+    if infer_suffix and filename.suffix not in (".py", ".md", ".qmd", ".hy"):
         suffix = (
             ".md"
             if "marimo-version" in content
@@ -378,7 +378,7 @@ class LocalFileHandler(FileHandler):
 
         if not MarimoPath.is_valid_path(path):
             raise click.ClickException(
-                f"Invalid NAME - {name} is not a Python or Markdown file"
+                f"Invalid NAME - {name} is not a Python, Markdown, or Hy file"
             )
 
         if not self.allow_new_file:

@@ -150,11 +150,43 @@ class MarkdownNotebookSerializer(NotebookSerializer):
         return yaml.dump(metadata, sort_keys=False)
 
 
+class HyNotebookSerializer(NotebookSerializer):
+    """Handler for Hy (.hy) notebook files."""
+
+    def serialize(
+        self,
+        notebook: NotebookSerializationV1,
+        *,
+        infer_types: TypeInferenceMode = "off",
+        line_length: int = 79,
+    ) -> str:
+        """Serialize notebook to Hy format."""
+        # Hy cells have no signatures to annotate.
+        del infer_types, line_length
+        from marimo._convert.hy_notebook import serialize
+
+        return serialize(notebook)
+
+    def deserialize(
+        self, content: str, filepath: str | None = None
+    ) -> NotebookSerializationV1:
+        """Deserialize Hy notebook content to IR."""
+        from marimo._convert.hy_notebook import deserialize
+
+        return deserialize(content, filepath=filepath)
+
+    def extract_header(self, path: Path) -> str | None:
+        """Extract header comments from a Hy file, as Python comments."""
+        notebook = self.deserialize(path.read_text(encoding="utf-8"))
+        return notebook.header.value if notebook.header else None
+
+
 # Default format handlers
 DEFAULT_NOTEBOOK_SERIALIZERS = {
     ".py": PythonNotebookSerializer(),
     ".md": MarkdownNotebookSerializer(),
     ".qmd": MarkdownNotebookSerializer(),
+    ".hy": HyNotebookSerializer(),
 }
 
 

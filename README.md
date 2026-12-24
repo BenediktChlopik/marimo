@@ -35,6 +35,39 @@ Tracing is off by default. Turn it on with **Trace values** in the user settings
 (under **Runtime**) or by setting `MARIMO_TRACE_VALUES` to `1`. A `# no-trace`
 comment turns it off for one cell.
 
+## Hy (branch `hy-support`)
+
+Cells and whole notebooks can be written in [Hy](https://hylang.org). Install
+it with `uv pip install hy`, then:
+
+```bash
+.venv/bin/marimo edit notebook.hy
+.venv/bin/hy notebook.hy
+```
+
+```hy
+(import marimo.hylang [run])
+(require marimo.hylang [cell app-options])
+
+(cell _
+  (setv y (+ x 1))
+  (print y))
+
+(cell _ :source #[py[
+x = 41]py])
+
+(when (= __name__ "__main__")
+  (run __file__))
+```
+
+A cell holds Hy forms, or Python code in a `:source` string. Cells run in
+dependency order, not file order. In the editor, a Hy cell is written as
+`mo.hy(r'''...''')`, also in `.py` notebooks.
+
+- Opening a notebook expands its macros, so macro code runs before any cell.
+- A macro is only visible in the cell that defines or requires it.
+- Hy cells are not traced, and have no syntax highlighting.
+
 ## What changed
 
 **In the editor:** a cell that has run has a **Code / Trace / Both** switch. The

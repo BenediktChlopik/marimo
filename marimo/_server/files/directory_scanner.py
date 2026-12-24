@@ -44,6 +44,8 @@ def is_marimo_app(full_path: str) -> bool:
             markers: tuple[bytes, ...] = (b"marimo-version:",)
         elif path.is_python():
             markers = (b"import marimo", b"marimo.App")
+        elif path.is_hy():
+            markers = (b"marimo.hylang",)
         else:
             return False
 
@@ -149,7 +151,7 @@ class DirectoryScanner:
     def allowed_extensions(self) -> tuple[str, ...]:
         """Get allowed file extensions based on settings."""
         if self.include_markdown:
-            return (".py", ".md", ".qmd")
+            return (".py", ".md", ".qmd", ".hy")
         return (".py",)
 
     def scan(self) -> list[FileInfo]:
