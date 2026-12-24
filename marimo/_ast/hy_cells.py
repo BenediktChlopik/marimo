@@ -1,18 +1,10 @@
 # Copyright 2026 Marimo. All rights reserved.
-"""Cells written in Hy, a Lisp dialect that compiles to Python's AST.
+"""Cells of a `.hy` notebook, written in Hy.
 
-A Hy cell is a cell whose only statement is `mo.hy` with a string literal:
-
-```python
-mo.hy(r'''
-(setv y (+ x 1))
-y
-''')
-```
-
-The literal is translated before marimo analyzes the cell, so definitions,
-references and reactivity work as they do for Python cells. Translation
-expands macros, so macro bodies run when a cell is compiled, not when it runs.
+Hy is a Lisp dialect that compiles to Python's AST. A cell is translated
+before marimo analyzes it, so definitions, references and reactivity work as
+they do for Python cells. Translation expands macros, so macro bodies run
+when a cell is compiled, not when it runs.
 """
 
 from __future__ import annotations
@@ -30,39 +22,48 @@ def import_hy() -> Any:
     try:
         import hy  # type: ignore[import-not-found,import-untyped,unused-ignore]
     except ImportError as e:
-        raise SyntaxError("Hy cells require the `hy` package.") from e
+        raise SyntaxError("Hy notebooks require the `hy` package.") from e
     return hy
 
 
-def hy_source(module: ast.Module) -> ast.Constant | None:
-    """The string literal of a Hy cell, or None for any other cell."""
-    match module.body:
+def is_hy_notebook(filename: str | None) -> bool:
+    return filename is not None and filename.endswith(".hy")
+
+
+def is_editor_python(code: str) -> bool:
+    """Whether a cell is Python that the editor itself writes.
+
+    Markdown and SQL cells, and the `mo` import they need, stay Python in a
+    Hy notebook.
+    """
+    try:
+        body = ast.parse(code).body
+    except SyntaxError:
+        return False
+    match body:
+        case [ast.Import(names=[ast.alias(name="marimo", asname="mo")])]:
+            return True
         case [
-            ast.Expr(
-                value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id="mo"), attr="hy"),
-                    args=[ast.Constant(value=str()) as literal],
-                    keywords=[],
-                )
-            )
+            ast.Expr(value=ast.Call(func=func))
+            | ast.Assign(value=ast.Call(func=func))
         ]:
-            return literal
-    return None
+            match func:
+                case ast.Attribute(value=ast.Name(id="mo"), attr="md" | "sql"):
+                    return True
+    return False
 
 
-def translate(literal: ast.Constant, *, semicolon: bool) -> ast.Module:
+def translate(source: str) -> ast.Module:
     """Compile a Hy cell to the Python module marimo analyzes and runs.
 
-    Raises `SyntaxError` if the Hy code is invalid or Hy is not installed.
-    `semicolon` hides the output, as it does for Python cells.
+    Raises `SyntaxError` if the code is invalid or Hy is not installed.
     """
     hy = import_hy()
-    module: ast.Module
     from hy.compiler import (  # type: ignore[import-not-found,import-untyped,unused-ignore]
         hy_compile,
     )
 
-    source = str(literal.value)
+    module: ast.Module
     try:
         module, result = hy_compile(
             hy.read_many(source),
@@ -79,8 +80,6 @@ def translate(literal: ast.Constant, *, semicolon: bool) -> ast.Module:
     value = result.body
     if not (isinstance(value, ast.Constant) and value.value is None):
         module.body.append(ast.copy_location(ast.Expr(value), value))
-    if semicolon:
-        module.body.append(ast.Expr(ast.Constant(None)))
 
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id == "hy":
@@ -88,6 +87,17 @@ def translate(literal: ast.Constant, *, semicolon: bool) -> ast.Module:
         elif isinstance(node, ast.alias) and node.name == "hy":
             node.asname = _HY_ALIAS
 
-    # Line numbers in tracebacks refer to the Python cell.
-    ast.increment_lineno(module, literal.lineno - 1)
+    # Hy adds its own import even when nothing uses it.
+    if not any(
+        isinstance(node, ast.Name) and node.id == _HY_ALIAS
+        for node in ast.walk(module)
+    ):
+        module.body = [
+            node
+            for node in module.body
+            if not (
+                isinstance(node, ast.Import)
+                and [alias.name for alias in node.names] == ["hy"]
+            )
+        ]
     return ast.fix_missing_locations(module)

@@ -155,13 +155,17 @@ def source_cells(
     return cells
 
 
-def _registered_code(cell_def: CellDef, cell: NotebookCell) -> str:
+def _registered_code(
+    cell_def: CellDef, cell: NotebookCell, filename: str | None
+) -> str:
     """The code that registering `cell` gives its document entry."""
     # Compiling replaces non-breaking spaces, unless the cell fails to compile.
     if isinstance(cell_def, UnparsableCell) or "\u00a0" not in cell.code:
         return cell.code
     try:
-        return ir_cell_factory(cell_def, cell_id=cell.id)._cell.code
+        return ir_cell_factory(
+            cell_def, cell_id=cell.id, filename=filename
+        )._cell.code
     except SyntaxError:
         return cell.code
 
@@ -170,7 +174,7 @@ def _registered_codes(
     notebook: NotebookSerialization, cells: list[NotebookCell]
 ) -> Iterator[tuple[CellId_t, str]]:
     for cell_def, cell in zip(notebook.cells, cells, strict=True):
-        yield cell.id, _registered_code(cell_def, cell)
+        yield cell.id, _registered_code(cell_def, cell, notebook.filename)
 
 
 def notebook_code(notebook: NotebookSerialization) -> str:

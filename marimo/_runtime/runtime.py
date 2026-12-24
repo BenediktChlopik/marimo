@@ -35,6 +35,7 @@ from marimo._ast.cell import (
 )
 from marimo._ast.compiler import _build_source_position_map, compile_cell
 from marimo._ast.errors import ImportStarError, LazyImportError
+from marimo._ast.hy_cells import is_hy_notebook
 from marimo._ast.instrument import (
     Tracer,
     clear_published_trace,
@@ -1028,6 +1029,7 @@ class Kernel:
                 cell_id=cell_id,
                 carried_imports=carried_imports,
                 filename=self._compile_filename(),
+                hy=is_hy_notebook(self.app_metadata.filename),
             )
         except Exception as e:
             cell = None
@@ -2300,7 +2302,11 @@ class Kernel:
                 )
             if cell is None:
                 try:
-                    cell = compile_cell(request.code, cell_id=request.cell_id)
+                    cell = compile_cell(
+                        request.code,
+                        cell_id=request.cell_id,
+                        hy=is_hy_notebook(self.app_metadata.filename),
+                    )
                 except Exception:  # noqa: S112
                     # Graph mutation reports compilation failures.
                     continue

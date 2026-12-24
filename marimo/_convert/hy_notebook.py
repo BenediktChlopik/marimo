@@ -8,29 +8,27 @@
 (cell _
   (setv y (+ x 1)))
 
-(cell _ :source #[py[
-x = 1]py])
+(cell _
+  (setv x 1))
 
 (when (= __name__ "__main__")
   (run __file__))
 ```
 
-A Hy cell holds its forms directly. Any other cell, including one whose Hy
-does not parse yet, keeps its code in a `:source` string, so the file is
-valid Hy whatever is in the editor. In the editor a Hy cell reads
-`mo.hy(r'''...''')`.
+The editor shows each cell's forms as they are. Python that the editor writes
+itself, and code that does not read as Hy yet, is kept in a `:source` string,
+so the file is valid Hy whatever is in the editor.
 
 The file is read with Hy's reader and is not evaluated.
 """
 
 from __future__ import annotations
 
-import ast
 from typing import Any
 
 from marimo._ast.app_config import _AppConfig
 from marimo._ast.cell import CellConfig
-from marimo._ast.hy_cells import hy_source, import_hy
+from marimo._ast.hy_cells import import_hy, is_editor_python
 from marimo._schemas.serialization import (
     AppInstantiation,
     CellDef,
@@ -47,30 +45,6 @@ _GUARD = """\
 (when (= __name__ "__main__")
   (run __file__))
 """
-
-
-def wrap(source: str) -> str:
-    """The code the editor shows for a Hy cell."""
-    for quote in ('"""', "'''"):
-        code = f"mo.hy(r{quote}\n{source}\n{quote})"
-        if _unwrap(code) == source:
-            return code
-    return f"mo.hy({chr(10) + source + chr(10)!r})"
-
-
-def _unwrap(code: str) -> str | None:
-    """The Hy source of a cell that can be stored as Hy forms, else None."""
-    # Comments or a semicolon around the call would be lost as Hy.
-    if not (code.startswith("mo.hy(") and code.endswith(")")):
-        return None
-    try:
-        literal = hy_source(ast.parse(code))
-    except SyntaxError:
-        return None
-    if literal is None:
-        return None
-    source = str(literal.value)
-    return source.removeprefix("\n").removesuffix("\n")
 
 
 def _string_lines(forms: Any) -> set[int]:
@@ -127,6 +101,25 @@ def _keywords(options: dict[str, Any]) -> str:
     )
 
 
+def _forms_block(head: str, code: str) -> str | None:
+    """A cell written as Hy forms, or None if that would not preserve it."""
+    if is_editor_python(code):
+        return None
+    body = _indent(code)
+    if body is None:
+        return None
+    # A trailing comment would swallow the closing parenthesis.
+    end = "\n  )" if ";" in body.rsplit("\n", 1)[-1] else ")"
+    block = f"{head}\n{body}{end}\n"
+    hy = import_hy()
+    try:
+        (form,) = hy.read_many(block)
+        starts = _line_starts(block)
+        return block if _cell(block, starts, form).code == code else None
+    except Exception:
+        return None
+
+
 def serialize(notebook: NotebookSerializationV1) -> str:
     blocks = [_PRELUDE]
     if notebook.header and notebook.header.value:
@@ -146,20 +139,23 @@ def serialize(notebook: NotebookSerializationV1) -> str:
         name = "setup" if isinstance(cell, SetupCell) else cell.name or "_"
         config = CellConfig.from_dict(cell.options, warn=False)
         head = f"(cell {name}{_keywords(config.asdict_without_defaults())}"
-        source = _unwrap(cell.code)
-        body = None if source is None else _indent(source)
-        if body is None:
-            blocks.append(f"{head} :source {_quote(cell.code)})\n")
-        else:
-            # A trailing comment would swallow the closing parenthesis.
-            end = "\n  )" if ";" in body.rsplit("\n", 1)[-1] else ")"
-            blocks.append(f"{head}\n{body}{end}\n")
+        blocks.append(
+            _forms_block(head, cell.code)
+            or f"{head} :source {_quote(cell.code)})\n"
+        )
     blocks.append(_GUARD)
     return "\n".join(blocks)
 
 
 def _offset(starts: list[int], line: int, column: int) -> int:
     return starts[line - 1] + column - 1
+
+
+def _line_starts(content: str) -> list[int]:
+    starts = [0]
+    for line in content.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
 
 
 def _cell(content: str, starts: list[int], form: Any) -> CellDef:
@@ -184,7 +180,7 @@ def _cell(content: str, starts: list[int], form: Any) -> CellDef:
             line if first + i - 1 in skip else line.removeprefix("  ")
             for i, line in enumerate(raw.split("\n"), start=0)
         ]
-        code = wrap("\n".join(lines).strip("\n"))
+        code = "\n".join(lines).strip("\n")
 
     factory = SetupCell if name == "setup" else CellDef
     return factory(
@@ -204,10 +200,7 @@ def deserialize(
     """Read a `.hy` notebook. Raises `SyntaxError` if it is not valid Hy."""
     hy = import_hy()
     forms = list(hy.read_many(content, filename=filepath or "<marimo>"))
-    starts = [0]
-    for line in content.split("\n"):
-        starts.append(starts[-1] + len(line) + 1)
-
+    starts = _line_starts(content)
     options: dict[str, Any] = {}
     cells: list[CellDef] = []
     for form in forms:

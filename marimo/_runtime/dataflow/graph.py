@@ -381,6 +381,7 @@ class DirectedGraph(GraphTopology):
                     old_cell.code,
                     cell_id=cid,
                     filename=filename,
+                    hy=old_cell.hy,
                 )
                 # Recompilation must preserve cell configuration and imports.
                 cell = replace(

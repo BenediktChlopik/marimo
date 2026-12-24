@@ -23,7 +23,11 @@ from marimo._ast.cell import (
     SourcePosition,
 )
 from marimo._ast.dedent import smart_dedent
-from marimo._ast.hy_cells import hy_source, translate
+from marimo._ast.hy_cells import (
+    is_editor_python,
+    is_hy_notebook,
+    translate,
+)
 from marimo._ast.names import SETUP_CELL_NAME, TOPLEVEL_CELL_PREFIX
 from marimo._ast.pytest import has_fixture_decorator
 from marimo._ast.transformers import ContainedExtractWithBlock
@@ -241,12 +245,20 @@ def compile_cell(
         [ast.Module, ast.Expression, SourcePosition | None], None
     ]
     | None = None,
+    hy: bool = False,
 ) -> CellImpl:
     """Compile a cell.
+
+    `hy` marks a cell of a `.hy` notebook.
 
     `transform` may edit the body and the trailing expression in place, after
     all analysis is done and just before they become bytecode.
     """
+    hy = hy and not is_editor_python(code)
+    if hy:
+        # Positions in a `.hy` file can't be solved as Python's can.
+        filename = source_position = None
+
     if filename is not None and source_position is None:
         source_position = solve_source_position(
             code,
@@ -261,10 +273,7 @@ def compile_cell(
     # See https://github.com/pyodide/pyodide/issues/3337,
     #     https://github.com/marimo-team/marimo/issues/1546
     code = code.replace("\u00a0", " ")
-    module = module_compile(code)
-    hy_literal = hy_source(module)
-    if hy_literal is not None:
-        module = translate(hy_literal, semicolon=ends_with_semicolon(code))
+    module = translate(code) if hy else module_compile(code)
 
     if not module.body:
         # either empty code or just comments
@@ -300,12 +309,12 @@ def compile_cell(
     final_expr = module.body[-1]
     # Compile again as an effective copy since copying directly seems slow and
     # error prone.
-    original_module = (
-        module_compile(code) if hy_literal is None else copy.deepcopy(module)
-    )
+    original_module = copy.deepcopy(module) if hy else module_compile(code)
     # Use final expression if it exists doesn't end in a
     # semicolon. Evaluates expression to "None" otherwise.
-    if isinstance(final_expr, ast.Expr) and not ends_with_semicolon(code):
+    if isinstance(final_expr, ast.Expr) and (
+        hy or not ends_with_semicolon(code)
+    ):
         module.body.pop()
         expr = ast.Expression(final_expr.value)
         expr.lineno = final_expr.lineno  # type: ignore[attr-defined]
@@ -394,8 +403,7 @@ def compile_cell(
         code=code,
         mod=original_module,
         defs=nonlocals,
-        # A Hy cell still calls `mo` as far as a `.py` notebook is concerned.
-        refs=v.refs if hy_literal is None else v.refs | {"mo"},
+        refs=v.refs,
         sql_refs=v.sql_refs,
         temporaries=temporaries,
         closed_over_temporaries=closed_over_temporaries,
@@ -411,6 +419,7 @@ def compile_cell(
         cell_id=cell_id,
         markdown=maybe_md,
         _test=is_test,
+        hy=hy,
     )
 
 
@@ -625,6 +634,7 @@ def ir_cell_factory(
             cell_def.code,
             cell_id=cell_id,
             source_position=source_position,
+            hy=is_hy_notebook(filename),
         ),
     )
 

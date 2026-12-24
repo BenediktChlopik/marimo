@@ -88,7 +88,6 @@ __all__ = [  # noqa: RUF022
     "running_in_notebook",
     "show_code",
     "sidebar",
-    "hy",
     "sql",
     "stat",
     "state",
@@ -150,7 +149,6 @@ from marimo._runtime.capture import (
 )
 from marimo._runtime.context.utils import running_in_notebook
 from marimo._runtime.control_flow import MarimoStopError, stop
-from marimo._runtime.hy import hy
 from marimo._runtime.runtime import (
     app_meta,
     cli_args,

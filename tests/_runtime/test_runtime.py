@@ -5802,7 +5802,9 @@ async def test_pending_cells_reuse_compilation(k: Kernel) -> None:
                 "leaf": "y = x + 1",
                 "parent": "x = 2",
             }
-        compiler.assert_called_once_with("x = 2", cell_id="parent")
+        compiler.assert_called_once_with(
+            "x = 2", cell_id="parent", hy=False
+        )
         await k.run(prepared)
         compiler.assert_called_once()
     assert k.globals["y"] == 3

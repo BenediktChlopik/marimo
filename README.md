@@ -37,13 +37,15 @@ comment turns it off for one cell.
 
 ## Hy (branch `hy-support`)
 
-Cells and whole notebooks can be written in [Hy](https://hylang.org). Install
-it with `uv pip install hy`, then:
+A `.hy` notebook is written in [Hy](https://hylang.org), cell by cell, like a
+Python notebook. Install Hy with `uv pip install hy`, then:
 
 ```bash
 .venv/bin/marimo edit notebook.hy
 .venv/bin/hy notebook.hy
 ```
+
+The file is valid Hy:
 
 ```hy
 (import marimo.hylang [run])
@@ -53,20 +55,19 @@ it with `uv pip install hy`, then:
   (setv y (+ x 1))
   (print y))
 
-(cell _ :source #[py[
-x = 41]py])
+(cell _
+  (setv x 41))
 
 (when (= __name__ "__main__")
   (run __file__))
 ```
 
-A cell holds Hy forms, or Python code in a `:source` string. Cells run in
-dependency order, not file order. In the editor, a Hy cell is written as
-`mo.hy(r'''...''')`, also in `.py` notebooks.
+Cells run in dependency order, not file order. The editor shows only the forms
+inside `cell`. Markdown and SQL cells stay Python.
 
 - Opening a notebook expands its macros, so macro code runs before any cell.
 - A macro is only visible in the cell that defines or requires it.
-- Hy cells are not traced, and have no syntax highlighting.
+- Hy cells are not traced.
 
 ## What changed
 

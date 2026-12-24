@@ -228,6 +228,8 @@ class CellImpl:
     _output: CellOutput = dataclasses.field(default_factory=CellOutput)
     # Whether this cell can be executed as a test cell.
     _test: bool = False
+    # Whether the cell was compiled from Hy, so `code` is not Python.
+    hy: bool = False
 
     def configure(self, update: dict[str, Any] | CellConfig) -> CellImpl:
         """Update the cell config.

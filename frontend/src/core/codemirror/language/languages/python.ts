@@ -10,7 +10,9 @@ import {
   foldInside,
   foldNodeProp,
   LanguageSupport,
+  StreamLanguage,
 } from "@codemirror/language";
+import { clojure } from "@codemirror/legacy-modes/mode/clojure";
 import { type Extension, Prec } from "@codemirror/state";
 import {
   documentUri,
@@ -26,6 +28,8 @@ import type {
   LSPConfig,
 } from "@/core/config/config-schema";
 import type { HotkeyProvider } from "@/core/hotkeys/hotkeys";
+import { filenameAtom } from "@/core/saving/file-state";
+import { store } from "@/core/state/jotai";
 import { getRequestClient } from "@/core/network/requests";
 import { Logger } from "@/utils/Logger";
 import { once } from "@/utils/once";
@@ -292,6 +296,15 @@ export class PythonLanguageAdapter implements LanguageAdapter<{}> {
     placeholderType: PlaceholderType;
     lspConfig: LSPConfig & { diagnostics: DiagnosticsConfig };
   }): Extension[] {
+    // In a `.hy` notebook cells are Hy, so Python tooling would only get in
+    // the way. Clojure's highlighting is the closest to Hy's.
+    if (store.get(filenameAtom)?.endsWith(".hy")) {
+      return [
+        StreamLanguage.define(clojure),
+        getPlaceholderExtension(placeholderType),
+      ];
+    }
+
     const getCompletionsExtension = () => {
       const autocompleteOptions = {
         // We remove the default keymap because we use our own which

@@ -41,6 +41,7 @@ from marimo._ast.cell import (
 )
 from marimo._ast.cell_id import CellIdGenerator
 from marimo._ast.compiler import compile_cell
+from marimo._ast.hy_cells import is_hy_notebook
 from marimo._ast.names import SETUP_CELL_NAME, is_internal_cell_name
 from marimo._code_mode._better_inspect import _HelpableEnumMeta, helpable
 from marimo._code_mode._packages import (
@@ -1707,7 +1708,11 @@ class AsyncCodeModeContext:
                     evicted[cell_id] = graph.cells[cell_id]
                     graph.delete_cell(cell_id)
 
-                cell = compile_cell(code, cell_id=cell_id)
+                cell = compile_cell(
+                    code,
+                    cell_id=cell_id,
+                    hy=is_hy_notebook(self._kernel.app_metadata.filename),
+                )
                 graph.register_cell(cell_id, cell)
                 registered.append(cell_id)
 

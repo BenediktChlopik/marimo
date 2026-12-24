@@ -33,7 +33,6 @@ defs
 doc
 download
 hstack
-hy
 icon
 iframe
 image

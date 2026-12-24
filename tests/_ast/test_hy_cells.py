@@ -9,6 +9,7 @@ import pytest
 
 from marimo._ast.compiler import compile_cell
 from marimo._convert import hy_notebook
+from marimo._runtime.commands import UpdateUserConfigCommand
 from marimo._runtime.runtime import Kernel
 from marimo._types.ids import CellId_t
 from tests.conftest import ExecReqProvider
@@ -16,73 +17,59 @@ from tests.conftest import ExecReqProvider
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from marimo._ast.cell import CellImpl
+
 hy = pytest.importorskip("hy")
 
 CELL_ID = CellId_t("0")
 
 
-def cell_code(source: str, suffix: str = "") -> str:
-    return f'mo.hy(r"""\n{source}\n"""){suffix}'
+def compile_hy(code: str) -> CellImpl:
+    return compile_cell(code, CELL_ID, hy=True)
 
 
 def test_definitions_and_references() -> None:
-    cell = compile_cell(
-        cell_code("(import math [floor])\n(setv y (floor x))\ny"), CELL_ID
-    )
+    cell = compile_hy("(import math [floor])\n(setv y (floor x))\ny")
     assert cell.defs == {"floor", "y"}
-    assert cell.refs == {"mo", "x"}
+    assert cell.refs == {"x"}
 
 
 def test_hy_runtime_is_private_to_the_cell() -> None:
-    cell = compile_cell(cell_code("(setv q '(a b))"), CELL_ID)
-    assert cell.defs == {"q"}
+    assert compile_hy("(setv q '(a b))").defs == {"q"}
 
 
 @pytest.mark.parametrize("source", ["(setv x", "(defmacro m [] (/ 1 0))\n(m)"])
 def test_invalid_hy_is_a_syntax_error(source: str) -> None:
     with pytest.raises(SyntaxError):
-        compile_cell(cell_code(source), CELL_ID)
+        compile_hy(source)
 
 
-async def test_hy_cells_are_reactive(
+@pytest.mark.parametrize(
+    "code", ["import marimo as mo", 'mo.md(r"""\n# Title\n""")']
+)
+def test_editor_python_stays_python(code: str) -> None:
+    assert not compile_hy(code).hy
+
+
+async def test_hy_notebook_kernel(
     k: Kernel, exec_req: ExecReqProvider
 ) -> None:
-    use = exec_req.get(cell_code("(setv y (+ x 1))"))
-    await k.run(
-        [exec_req.get("import marimo as mo"), use, exec_req.get("x = 1")]
-    )
-    assert k.globals["y"] == 2
-
-
-async def test_two_hy_cells_do_not_conflict(
-    k: Kernel, exec_req: ExecReqProvider
-) -> None:
-    await k.run(
-        [
-            exec_req.get("import marimo as mo"),
-            exec_req.get(cell_code("(setv a '(x))")),
-            exec_req.get(cell_code("(setv b (len '(x y)))")),
-        ]
-    )
-    assert not k.errors
-    assert k.globals["b"] == 2
-
-
-async def test_tracing_leaves_hy_cells_alone(
-    k: Kernel, exec_req: ExecReqProvider
-) -> None:
+    k.app_metadata.filename = "notebook.hy"
     config = k.user_config.to_dict()
     config["runtime"]["trace_values"] = True
-    from marimo._runtime.commands import UpdateUserConfigCommand
-
     await k.handle_message(UpdateUserConfigCommand(config=config))
+
     await k.run(
         [
-            exec_req.get("import marimo as mo"),
-            exec_req.get(cell_code("(setv y 5)")),
+            exec_req.get("(setv y (+ x 1))"),
+            exec_req.get("(setv x 1)"),
+            exec_req.get("(setv a '(p))"),
+            exec_req.get("(setv b (len '(p q)))"),
         ]
     )
-    assert k.globals["y"] == 5
+
+    assert not k.errors
+    assert (k.globals["y"], k.globals["b"]) == (2, 2)
 
 
 NOTEBOOK = """\
@@ -99,8 +86,8 @@ NOTEBOOK = """\
   (print "two
 lines" y))
 
-(cell constants :source #[py[
-x = 41]py])
+(cell constants
+  (setv x 41))
 
 (when (= __name__ "__main__")
   (run __file__))
@@ -120,14 +107,18 @@ def test_notebook_round_trips() -> None:
     "code",
     [
         "",
-        "x = 1",
+        "(setv x 1)",
+        "(setv x 1) ; note",
+        ";; only a comment",
+        "(defn f []\n  1)\n\n(f)",
+        '(print """\n  two""")',
+        "  (setv x 1)\n",
+        ":keyword",
+        "(setv x",
+        "x))",
         'x = "]py]"\n',
-        "def broken(:",
-        hy_notebook.wrap("(setv x"),
-        hy_notebook.wrap('(print """)'),
-        hy_notebook.wrap("(setv x 1) ; note"),
-        hy_notebook.wrap("(setv x 1)") + ";",
-        '# note\nmo.hy("(setv x 1)")',
+        "import marimo as mo",
+        'mo.md(r"""\n# Title\n""")',
     ],
 )
 def test_any_cell_survives_saving(code: str) -> None:
