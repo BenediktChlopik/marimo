@@ -26,8 +26,10 @@ You need [uv](https://docs.astral.sh/uv/), Node.js and pnpm.
 git clone https://github.com/BenediktChlopik/marimo
 cd marimo
 uv venv && source .venv/bin/activate
-make fe && make py
-MARIMO_TRACE_VALUES=1 marimo edit notebook.py
+make fe
+uv venv
+make py
+MARIMO_TRACE_VALUES=1 .venv/bin/marimo edit notebook.py
 ```
 
 Tracing is off by default. Turn it on with **Trace values** in the user settings
