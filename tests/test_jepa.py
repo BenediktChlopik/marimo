@@ -12,19 +12,23 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import marimo
 from marimo import jepa
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+# `test_api` lists what `import marimo` alone makes available.
+del marimo.jepa
+
 BUN_ENGINE = os.environ.get("BUN_ENGINE_DIR")
 
 # Has the interface and the import habits of bun-engine's `talk.py`.
 TALK = """
-import sys
+import os, sys
 sys.dont_write_bytecode = True
-sys.path.insert(0, __file__.rpartition("/")[0])
+sys.path.insert(0, os.path.dirname(__file__))
 import users
 
 class TalkError(RuntimeError): pass
