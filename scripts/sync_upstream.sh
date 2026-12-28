@@ -53,7 +53,7 @@ if [ -n "$conflicts" ]; then
 fi
 
 rebuild() {
-  local python=(uv run --isolated --python=3.12 --with-editable .)
+  local python=(uv run --no-project --isolated --python=3.12 --with-editable .)
   local api
   api=$(mktemp)
   "${python[@]}" marimo development openapi >"$api" &&
