@@ -43,6 +43,11 @@ if TYPE_CHECKING:
 
 LOGGER = _loggers.marimo_logger()
 Cls: TypeAlias = type
+# Edits a cell's body and trailing expression in place, after all analysis and
+# just before they become bytecode.
+CellTransform: TypeAlias = (
+    "Callable[[ast.Module, ast.Expression, SourcePosition | None], None]"
+)
 
 
 def ast_compile(*args: Any, **kwargs: Any) -> CodeType:
@@ -235,16 +240,8 @@ def compile_cell(
     carried_imports: list[ImportData] | None = None,
     test_rewrite: bool = False,
     filename: str | None = None,
-    transform: Callable[
-        [ast.Module, ast.Expression, SourcePosition | None], None
-    ]
-    | None = None,
+    transform: CellTransform | None = None,
 ) -> CellImpl:
-    """Compile a cell.
-
-    `transform` may edit the body and the trailing expression in place, after
-    all analysis is done and just before they become bytecode.
-    """
     if filename is not None and source_position is None:
         source_position = solve_source_position(
             code,
@@ -343,7 +340,6 @@ def compile_cell(
 
     if transform is not None:
         transform(module, expr, source_position)
-
     flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
     body = ast_compile(
         module, filename, mode="exec", dont_inherit=True, flags=flags

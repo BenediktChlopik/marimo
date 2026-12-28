@@ -50,6 +50,7 @@ import { Tooltip } from "../ui/tooltip";
 import { AiConfig } from "./ai-config";
 import { pendingConfigSavesAtom } from "./state";
 import { formItemClasses, SettingGroup } from "./common";
+import { TraceValuesField } from "./trace-values-field";
 import { DataForm } from "./data-form";
 import { getDirtyConfigurationChanges } from "./get-configuration-changes";
 import {
@@ -1200,33 +1201,7 @@ const ConfigurationEditor: React.FC = () => {
               )}
             />
 
-            <OverriddenFormField
-              control={form.control}
-              name="runtime.trace_values"
-              render={({ field, override }) => (
-                <div className="settings-field flex flex-col gap-y-1">
-                  <FormItem className={formItemClasses}>
-                    <FormLabel>Trace values</FormLabel>
-                    <FormControl>
-                      <Checkbox
-                        data-testid="trace-values-checkbox"
-                        checked={override.value}
-                        disabled={override.isOverridden}
-                        onCheckedChange={(checked) => {
-                          field.onChange(Boolean(checked));
-                        }}
-                      />
-                    </FormControl>
-                    <IsOverridden override={override} />
-                  </FormItem>
-                  <FormDescription>
-                    Record expression values and exceptions while cells run, and
-                    show them next to the code. Applies when a cell next runs.
-                  </FormDescription>
-                </div>
-              )}
-            />
-
+            <TraceValuesField control={form.control} />
             <OverriddenFormField
               control={form.control}
               name="runtime.reactive_tests"

@@ -118,7 +118,6 @@ def test_default_configuration_snapshot(config_tree: Path) -> None:
                 "dotenv": [],
                 "watcher_on_save": "lazy",
                 "auto_reload": "off",
-                "trace_values": False,
                 "default_csv_encoding": "utf-8",
                 "reactive_tests": True,
                 "auto_instantiate": False,
@@ -308,7 +307,6 @@ def test_layered_configuration_snapshot(
                     "watcher_on_save": "lazy",
                     "auto_reload": "off",
                     "default_csv_encoding": "utf-8",
-                    "trace_values": False,
                     "reactive_tests": True,
                     "auto_instantiate": True,
                     "on_cell_change": "autorun",
@@ -434,7 +432,6 @@ def test_layered_configuration_snapshot(
                     "dotenv": ["<root>/home/project/script.env"],
                     "watcher_on_save": "lazy",
                     "auto_reload": "off",
-                    "trace_values": False,
                     "default_csv_encoding": "utf-8",
                     "reactive_tests": True,
                     "auto_instantiate": True,
@@ -589,7 +586,6 @@ def test_layered_configuration_snapshot(
                     "watcher_on_save": "lazy",
                     "output_max_bytes": 8000000,
                     "auto_reload": "off",
-                    "trace_values": False,
                     "default_csv_encoding": "utf-8",
                     "reactive_tests": True,
                     "auto_instantiate": False,
@@ -902,7 +898,6 @@ reactive_tests = true
 serve_cached_sessions_in_apps = false
 show_tracebacks = false
 std_stream_max_bytes = 1000000
-trace_values = false
 watcher_on_save = "lazy"
 
 [save]
@@ -1118,7 +1113,6 @@ def test_secret_roundtrip_snapshot(config_tree: Path) -> None:
                     "reactive_tests": True,
                     "auto_instantiate": False,
                     "default_sql_output": "auto",
-                    "trace_values": False,
                     "output_max_bytes": 8000000,
                     "show_tracebacks": False,
                     "default_csv_encoding": "utf-8",
@@ -1164,7 +1158,6 @@ def test_secret_roundtrip_snapshot(config_tree: Path) -> None:
                     "auto_instantiate": False,
                     "default_sql_output": "auto",
                     "default_csv_encoding": "utf-8",
-                    "trace_values": False,
                     "std_stream_max_bytes": 1000000,
                     "watcher_on_save": "lazy",
                     "reactive_tests": True,

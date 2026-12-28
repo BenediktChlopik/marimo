@@ -1978,6 +1978,7 @@ components:
           - type: 'null'
           default: null
         auto_download:
+          default: []
           items:
             enum:
             - html

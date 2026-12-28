@@ -1005,6 +1005,23 @@ class QueryParamsDeleteNotification(Notification, tag="query-params-delete"):
     value: str | None
 
 
+class CellTraceNotification(Notification, tag="cell-trace"):
+    """A cell's source annotated with the values of its latest run.
+
+    Sent to editors only, while value tracing is enabled.
+
+    Attributes:
+        cell_id: The traced cell.
+        code: The source that ran.
+        trace: The annotated source. None removes the previous trace.
+    """
+
+    name: ClassVar[str] = "cell-trace"
+    cell_id: CellId_t
+    code: str
+    trace: str | None = None
+
+
 class QueryParamsClearNotification(Notification, tag="query-params-clear"):
     """Clears all URL query parameters."""
 
@@ -1067,23 +1084,6 @@ class ConsoleInputsClearedNotification(
     cell_id: CellId_t
     execution_id: str
     input_ids: list[str]
-
-
-class CellTraceNotification(Notification, tag="cell-trace"):
-    """A cell's source annotated with the values of its latest run.
-
-    Sent to editors only, while value tracing is enabled.
-
-    Attributes:
-        cell_id: The traced cell.
-        code: The source that ran.
-        trace: The annotated source. None removes the previous trace.
-    """
-
-    name: ClassVar[str] = "cell-trace"
-    cell_id: CellId_t
-    code: str
-    trace: str | None = None
 
 
 class PdbInputNotification(Notification, tag="pdb-input"):
@@ -1178,6 +1178,7 @@ EditorNotification = (
     | QueryParamsSetNotification
     | QueryParamsAppendNotification
     | QueryParamsDeleteNotification
+    | CellTraceNotification
     | QueryParamsClearNotification
     # Data/SQL
     | DatasetsNotification
@@ -1203,7 +1204,6 @@ EditorNotification = (
     | PdbOutputNotification
     | ConsoleInputsClearedNotification
     | PdbInputNotification
-    | CellTraceNotification
     | ActiveLineNotification
     # Consumer
     | ConsumerCapabilitiesNotification

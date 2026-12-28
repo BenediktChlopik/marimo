@@ -16,7 +16,6 @@ from marimo._messaging.mimetypes import KnownMimeType, MimeBundleTuple
 from marimo._messaging.notification import (
     CallbackOutputNotification,
     CellNotification,
-    CellTraceNotification,
     ConsoleInputsClearedNotification,
     DatasetsNotification,
     DataSourceConnectionsNotification,
@@ -59,6 +58,7 @@ from marimo._runtime.commands import (
     UpdateUIElementCommand,
 )
 from marimo._runtime.layout.layout import LayoutConfig
+from marimo._session.state.cell_traces import CellTraces
 from marimo._session.state.environment import (
     reduce_environment_state,
 )
@@ -241,10 +241,10 @@ class SessionView:
         )
         # Map of variable name to value.
         self.variable_values: dict[str, VariableValue] = {}
+        self.cell_traces = CellTraces()
         # Map of object id to value.
         self.ui_values: dict[str, Any] = {}
         self.pending_pdb_input: PdbInputNotification | None = None
-        self.cell_traces: dict[CellId_t, CellTraceNotification] = {}
         # Map of cell id to the last code that was executed in that cell.
         self.last_executed_code: dict[CellId_t, str] = {}
         # Map of cell id to the last cell execution time
@@ -374,6 +374,7 @@ class SessionView:
     def add_notification(self, notification: NotificationMessage) -> None:
         """Add a notification to the session view."""
         self._touch()
+        self.cell_traces.observe(notification)
 
         if isinstance(notification, ExecutionNotification):
             self._observe_execution(notification)
@@ -451,11 +452,6 @@ class SessionView:
                 for i, entry in enumerate(command.entries)
             )
 
-        elif isinstance(notification, CellTraceNotification):
-            if notification.trace is None:
-                self.cell_traces.pop(notification.cell_id, None)
-            else:
-                self.cell_traces[notification.cell_id] = notification
         elif isinstance(notification, PdbInputNotification):
             self.pending_pdb_input = (
                 notification if notification.input_id is not None else None
@@ -1054,10 +1050,11 @@ class SessionView:
                 if kind is CallbackOutputNotification
             )
             all_notifications.extend(self.debugger_notifications())
-            all_notifications.extend(self.cell_traces.values())
         # Only include startup logs if they are in progress (not done)
         if self.startup_logs and self.startup_logs.status != "done":
             all_notifications.append(self.startup_logs)
+        if scope != "host":
+            all_notifications.extend(self.cell_traces.values())
         return all_notifications
 
     def get_model_notifications(self) -> list[ModelLifecycleNotification]:

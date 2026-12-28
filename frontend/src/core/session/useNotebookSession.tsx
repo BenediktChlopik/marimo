@@ -1,6 +1,5 @@
 /* Copyright 2026 Marimo. All rights reserved. */
 
-import { cellTracesAtom, updateCellTraces } from "../cells/trace-state";
 import { invalidatePackageData } from "@/core/packages/package-data";
 import { atom, useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { useEffect, useLayoutEffect, useMemo } from "react";
@@ -44,6 +43,7 @@ import {
 } from "../datasets/request-registry";
 import { useDatasetsActions } from "../datasets/state";
 import { UI_ELEMENT_REGISTRY } from "../dom/uiregistry";
+import { receiveCellTrace } from "../cells/trace-state";
 import { kernelStartupErrorAtom, useBannersActions } from "../errors/state";
 import { FUNCTIONS_REGISTRY } from "../functions/FunctionRegistry";
 import { handleKernelReady, handleRemoveUIElements } from "../kernel/handlers";
@@ -113,6 +113,9 @@ export function useNotebookSession(opts: { sessionId: SessionId }) {
     useStorageActions();
 
   const handleNotification = (msg: NotificationPayload) => {
+    if (receiveCellTrace(store, msg.data)) {
+      return;
+    }
     switch (msg.data.op) {
       case "reload":
         reloadSafe();
@@ -129,15 +132,7 @@ export function useNotebookSession(opts: { sessionId: SessionId }) {
         );
         return;
       }
-      case "cell-trace": {
-        const trace = msg.data;
-        store.set(cellTracesAtom, (traces) => updateCellTraces(traces, trace));
-        return;
-      }
-
       case "kernel-ready": {
-        // The session replay that follows restores the retained traces.
-        store.set(cellTracesAtom, new Map());
         const layout = handleKernelReady(msg.data, {
           cells: notebookCells(store.get(notebookAtom)),
           resetCellRuntimes,

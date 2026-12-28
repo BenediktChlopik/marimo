@@ -35,11 +35,6 @@ from marimo._ast.cell import (
 )
 from marimo._ast.compiler import _build_source_position_map, compile_cell
 from marimo._ast.errors import ImportStarError, LazyImportError
-from marimo._ast.instrument import (
-    Tracer,
-    clear_published_trace,
-    tracing_enabled,
-)
 from marimo._ast.names import SETUP_CELL_NAME
 from marimo._ast.variables import BUILTINS, is_local
 from marimo._ast.visitor import ImportData, Name, VariableData
@@ -717,6 +712,9 @@ class Kernel:
             self.graph, excluded_modules=set()
         )
         self.autoreload_manager = AutoreloadManager(self)
+        from marimo._runtime.tracing import KernelTracing
+
+        self.tracing = KernelTracing(self)
 
         # Load runtime settings from user config
         self.user_config = user_config
@@ -752,11 +750,6 @@ class Kernel:
             patches.patch_micropip()
 
         exec("import marimo as __marimo__", self.globals)
-
-        # Records expression values for agents; None unless enabled.
-        self.tracer: Tracer | None = None
-        self._hooks.add_pre_execution(self._clear_trace)
-        self._sync_tracer()
 
         # Lifespans
         lifespan = Lifespans(_KERNEL_LIFESPAN_REGISTRY.get_all())
@@ -856,25 +849,12 @@ class Kernel:
     def _execute_stale_cells_callback(self) -> None:
         return self.enqueue_control_request(ExecuteStaleCellsCommand())
 
-    def _sync_tracer(self) -> None:
-        """Turn tracing on or off. Takes effect on each cell's next run."""
-        wanted = tracing_enabled(self.user_config.runtime.trace_values)
-        if wanted and self.tracer is None:
-            self.tracer = Tracer(self.globals)
-        elif not wanted and self.tracer is not None:
-            self.tracer = None
-            for cell in self.graph.cells.values():
-                clear_published_trace(cell)
-
-    def _clear_trace(self, cell: CellImpl, _ctx: Any) -> None:
-        if self.tracer is not None:
-            self.tracer.clear(cell)
-
     def _update_runtime_from_user_config(self, config: MarimoConfig) -> None:
         package_manager = config.package_management.manager
         autoreload_mode = config.runtime.auto_reload
         self.reactive_execution_mode = config.runtime.on_cell_change
         self.user_config = config
+        self.tracing.update(config)
 
         self.packages_callbacks.update_package_manager(package_manager)
         self.autoreload_manager.update_from_config(autoreload_mode)
@@ -1369,8 +1349,6 @@ class Kernel:
         from the kernel and graph.
         """
         self.autoreload_manager.forget_cell(cell_id)
-        if self.tracer is not None:
-            self.tracer.forget(cell_id)
         if cell_id not in self.errors:
             self._invalidate_cell_state(cell_id, deletion=True)
             return self.graph.delete_cell(cell_id)
@@ -2007,16 +1985,9 @@ class Kernel:
         self._publish_variable_previews(previews)
 
     @cached_property
-    def _plugin_executor(self) -> Executor:
-        # Plugin discovery scans installed distributions; scope it to the kernel.
-        return resolve_executor()
-
-    @property
     def _executor(self) -> Executor:
-        # Apps have no reader for traces, so they don't pay for them.
-        if self.tracer is None or get_mode() == "run":
-            return self._plugin_executor
-        return self.tracer.wrap(self._plugin_executor)
+        # Plugin discovery scans installed distributions; scope it to the kernel.
+        return self.tracing.executor(resolve_executor())
 
     def _propagate_kernel_errors(
         self,
@@ -2643,7 +2614,6 @@ class Kernel:
             self._update_runtime_from_user_config(
                 MarimoConfig.from_dict(config)
             )
-            self._sync_tracer()
             return
         # A settings update contains a full snapshot; only changed values are
         # new explicit overrides, not unchanged file/environment settings.
@@ -2659,7 +2629,6 @@ class Kernel:
         self._update_runtime_from_user_config(
             MarimoConfig.from_dict(request.config)
         )
-        self._sync_tracer()
 
     @kernel_tracer.start_as_current_span("set_ui_element_value")
     async def set_ui_element_value(
