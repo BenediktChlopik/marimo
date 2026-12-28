@@ -26,6 +26,7 @@ from typing import (
 from uuid import uuid4
 
 from marimo import _loggers
+from marimo._ast import hy_cells
 from marimo._ast.cell import (
     CellConfig,
     CellImpl,
@@ -35,12 +36,6 @@ from marimo._ast.cell import (
 )
 from marimo._ast.compiler import _build_source_position_map, compile_cell
 from marimo._ast.errors import ImportStarError, LazyImportError
-from marimo._ast.hy_cells import is_hy_notebook
-from marimo._ast.instrument import (
-    Tracer,
-    clear_published_trace,
-    tracing_enabled,
-)
 from marimo._ast.names import SETUP_CELL_NAME
 from marimo._ast.variables import BUILTINS, is_local
 from marimo._ast.visitor import ImportData, Name, VariableData
@@ -578,6 +573,34 @@ def _in_memory_qualified_name(
     return quote_qualified_name(catalog, schema, name)
 
 
+@contextlib.contextmanager
+def _startup_imports(filename: str | None) -> Iterator[None]:
+    """Hide inherited notebook paths while a kernel subprocess starts."""
+    if not filename:
+        yield
+        return
+
+    directory = pathlib.Path(filename).parent
+    path_snapshot = sys.path.copy()
+    visible = []
+    for entry in path_snapshot:
+        try:
+            if isinstance(entry, str) and directory.samefile(
+                entry or os.curdir
+            ):
+                continue
+        except (OSError, ValueError):
+            # sys.path can include missing paths and paths inside archives.
+            pass
+        visible.append(entry)
+
+    sys.path[:] = visible
+    try:
+        yield
+    finally:
+        sys.path[:] = path_snapshot
+
+
 class Kernel:
     """Kernel that manages the dependency graph and its execution.
 
@@ -603,6 +626,7 @@ class Kernel:
         hooks: NotebookCellHooks,
         debugger_override: marimo_pdb.MarimoPdb | None = None,
         config_overrides: tuple[ConfigPath, ...] = (),
+        defer_import_paths: bool = False,
     ) -> None:
         self.app_metadata = app_metadata
         self.query_params = QueryParams(app_metadata.query_params)
@@ -652,13 +676,6 @@ class Kernel:
         for cb in self._callbacks:
             cb.register(self.router)
 
-        # Apply pythonpath from config at initialization
-        pythonpath = user_config.runtime.pythonpath
-        if pythonpath:
-            for path in pythonpath:
-                if path not in sys.path:
-                    sys.path.insert(0, path)
-
         self._hooks = hooks.copy()
         self._hooks.add_post_execution(self._bind_variables)
 
@@ -672,29 +689,6 @@ class Kernel:
             patches.patch_pdb(self.debugger)
 
         self._module = module
-        if self.app_metadata.filename is not None:
-            # TODO(akshayka): When a file is renamed / moved to another folder,
-            # we need to update sys.path.
-            try:
-                notebook_directory = str(
-                    normalize_path(
-                        pathlib.Path(self.app_metadata.filename).parent
-                    )
-                )
-                if notebook_directory not in sys.path:
-                    sys.path.insert(0, notebook_directory)
-            except Exception as e:
-                LOGGER.warning(
-                    "Failed to add directory to path (error %e)", str(e)
-                )
-        elif "" not in sys.path:
-            # an empty string represents ...
-            #   the current directory, when using
-            #      marimo edit filename.py / marimo run
-            #   the marimo home directory, when using
-            #      marimo edit (ie homepage)
-            sys.path.insert(0, "")
-
         self.graph = dataflow.DirectedGraph()
         self._last_variables_version: int | None = None
         self._last_variables: list[VariableDeclarationNotification] | None = (
@@ -719,6 +713,9 @@ class Kernel:
             self.graph, excluded_modules=set()
         )
         self.autoreload_manager = AutoreloadManager(self)
+        from marimo._runtime.tracing import KernelTracing
+
+        self.tracing = KernelTracing(self)
 
         # Load runtime settings from user config
         self.user_config = user_config
@@ -755,11 +752,6 @@ class Kernel:
 
         exec("import marimo as __marimo__", self.globals)
 
-        # Records expression values for agents; None unless enabled.
-        self.tracer: Tracer | None = None
-        self._hooks.add_pre_execution(self._clear_trace)
-        self._sync_tracer()
-
         # Lifespans
         lifespan = Lifespans(_KERNEL_LIFESPAN_REGISTRY.get_all())
         self._lifespan: contextlib.AbstractAsyncContextManager[None] | None = (
@@ -770,6 +762,38 @@ class Kernel:
         # A kernel can be torn down without ever being instantiated, and
         # exiting a lifespan that was never entered raises.
         self._lifespan_entered = False
+
+        if not defer_import_paths:
+            self.install_import_paths()
+
+    def install_import_paths(self) -> None:
+        """Make configured paths and local modules available to notebook code."""
+        for path in self.user_config.runtime.pythonpath or ():
+            if path not in sys.path:
+                sys.path.insert(0, path)
+
+        if self.app_metadata.filename is not None:
+            # TODO(akshayka): When a file is renamed / moved to another folder,
+            # we need to update sys.path.
+            try:
+                notebook_directory = str(
+                    normalize_path(
+                        pathlib.Path(self.app_metadata.filename).parent
+                    )
+                )
+                if notebook_directory not in sys.path:
+                    sys.path.insert(0, notebook_directory)
+            except Exception as e:
+                LOGGER.warning(
+                    "Failed to add directory to path (error %e)", str(e)
+                )
+        elif "" not in sys.path:
+            # an empty string represents ...
+            #   the current directory, when using
+            #      marimo edit filename.py / marimo run
+            #   the marimo home directory, when using
+            #      marimo edit (ie homepage)
+            sys.path.insert(0, "")
 
     @property
     def stream(self) -> Stream:
@@ -823,28 +847,18 @@ class Kernel:
     def lazy(self) -> bool:
         return self.reactive_execution_mode == "lazy"
 
+    def _language(self) -> hy_cells.CompileOptions:
+        return hy_cells.options(self.app_metadata.filename)
+
     def _execute_stale_cells_callback(self) -> None:
         return self.enqueue_control_request(ExecuteStaleCellsCommand())
-
-    def _sync_tracer(self) -> None:
-        """Turn tracing on or off. Takes effect on each cell's next run."""
-        wanted = tracing_enabled(self.user_config.runtime.trace_values)
-        if wanted and self.tracer is None:
-            self.tracer = Tracer(self.globals)
-        elif not wanted and self.tracer is not None:
-            self.tracer = None
-            for cell in self.graph.cells.values():
-                clear_published_trace(cell)
-
-    def _clear_trace(self, cell: CellImpl, _ctx: Any) -> None:
-        if self.tracer is not None:
-            self.tracer.clear(cell)
 
     def _update_runtime_from_user_config(self, config: MarimoConfig) -> None:
         package_manager = config.package_management.manager
         autoreload_mode = config.runtime.auto_reload
         self.reactive_execution_mode = config.runtime.on_cell_change
         self.user_config = config
+        self.tracing.update(config)
 
         self.packages_callbacks.update_package_manager(package_manager)
         self.autoreload_manager.update_from_config(autoreload_mode)
@@ -1027,9 +1041,9 @@ class Kernel:
             cell = compile_cell(
                 code,
                 cell_id=cell_id,
+                **self._language(),
                 carried_imports=carried_imports,
                 filename=self._compile_filename(),
-                hy=is_hy_notebook(self.app_metadata.filename),
             )
         except Exception as e:
             cell = None
@@ -1249,7 +1263,9 @@ class Kernel:
                     import duckdb
 
                     try:
-                        identifier = quote_sql_identifier(name)
+                        identifier = quote_sql_identifier(
+                            variable.catalog_name or name
+                        )
                         duckdb.execute(
                             f"DETACH DATABASE IF EXISTS {identifier}"
                         )
@@ -1338,8 +1354,6 @@ class Kernel:
         from the kernel and graph.
         """
         self.autoreload_manager.forget_cell(cell_id)
-        if self.tracer is not None:
-            self.tracer.forget(cell_id)
         if cell_id not in self.errors:
             self._invalidate_cell_state(cell_id, deletion=True)
             return self.graph.delete_cell(cell_id)
@@ -1768,6 +1782,9 @@ class Kernel:
                 else []
             )
         existing_sql = set(existing_sql_bindings(sql_bindings))
+        catalogs = frozenset(
+            b.name for b in existing_sql if b.kind == "catalog"
+        )
         with self._state_lock:
             inputs: dict[str, Revision | None] = {}
             for name in sorted(cell.refs):
@@ -1778,7 +1795,7 @@ class Kernel:
                         for bound_name, binding in self._bindings.items()
                         if binding.sql is not None
                         and binding.sql in existing_sql
-                        and binding.sql.matches(sql_ref)
+                        and binding.sql.matches(sql_ref, catalogs)
                     }
                     if sql_ref is not None
                     else {}
@@ -1973,16 +1990,9 @@ class Kernel:
         self._publish_variable_previews(previews)
 
     @cached_property
-    def _plugin_executor(self) -> Executor:
-        # Plugin discovery scans installed distributions; scope it to the kernel.
-        return resolve_executor()
-
-    @property
     def _executor(self) -> Executor:
-        # Apps have no reader for traces, so they don't pay for them.
-        if self.tracer is None or get_mode() == "run":
-            return self._plugin_executor
-        return self.tracer.wrap(self._plugin_executor)
+        # Plugin discovery scans installed distributions; scope it to the kernel.
+        return self.tracing.executor(resolve_executor())
 
     def _propagate_kernel_errors(
         self,
@@ -2305,7 +2315,7 @@ class Kernel:
                     cell = compile_cell(
                         request.code,
                         cell_id=request.cell_id,
-                        hy=is_hy_notebook(self.app_metadata.filename),
+                        **self._language(),
                     )
                 except Exception:  # noqa: S112
                     # Graph mutation reports compilation failures.
@@ -2613,7 +2623,6 @@ class Kernel:
             self._update_runtime_from_user_config(
                 MarimoConfig.from_dict(config)
             )
-            self._sync_tracer()
             return
         # A settings update contains a full snapshot; only changed values are
         # new explicit overrides, not unchanged file/environment settings.
@@ -2629,7 +2638,6 @@ class Kernel:
         self._update_runtime_from_user_config(
             MarimoConfig.from_dict(request.config)
         )
-        self._sync_tracer()
 
     @kernel_tracer.start_as_current_span("set_ui_element_value")
     async def set_ui_element_value(
@@ -3347,71 +3355,85 @@ def launch_kernel(
     parent_pid: int | None = None,
     config_overrides: tuple[ConfigPath, ...] = (),
 ) -> None:
-    from marimo._runtime.kernel_lifecycle import (
-        KernelArgs,
-        kernel_session,
-        listen_messages,
-        threaded_queue_reader,
-    )
-
-    LOGGER.debug("Launching kernel")
     is_subprocess = is_edit_mode or is_ipc
-    loop_factory = _bootstrap_subprocess(parent_pid, log_level, is_subprocess)
+    with contextlib.ExitStack() as startup:
+        # Threaded kernels share sys.path with the server and other sessions.
+        if is_subprocess:
+            startup.enter_context(_startup_imports(app_metadata.filename))
 
-    with _maybe_profile(profile_path):
-        should_redirect_stdio = is_edit_mode or redirect_console_to_browser
-        # Only use os.dup2-based fd redirection in process-based modes
-        # (edit mode / IPC).  Thread-based run mode uses the lighter-weight
-        # thread-local proxy instead to avoid process-global fd mutations.
-        use_fd_redirect = is_subprocess
-        streams = _create_streams(
-            stream_target,
-            stream_queue,
-            input_queue,
-            is_edit_mode,
-            should_redirect_stdio,
-            use_fd_redirect,
+        from marimo._runtime.kernel_lifecycle import (
+            KernelArgs,
+            kernel_session,
+            listen_messages,
+            threaded_queue_reader,
         )
-        if streams is None:
-            return
 
-        with kernel_session(
-            KernelArgs(
-                streams=streams.kernel_streams,
-                debugger=streams.debugger,
-                configs=configs,
-                app_metadata=app_metadata,
-                user_config=user_config,
-                config_overrides=config_overrides,
-                mode=SessionMode.EDIT if is_edit_mode else SessionMode.RUN,
-                control_queue=control_queue,
-                set_ui_element_queue=set_ui_element_queue,
-                virtual_file_storage=virtual_file_storage,
+        LOGGER.debug("Launching kernel")
+        loop_factory = _bootstrap_subprocess(
+            parent_pid, log_level, is_subprocess
+        )
+
+        with _maybe_profile(profile_path):
+            should_redirect_stdio = is_edit_mode or redirect_console_to_browser
+            # Only use os.dup2-based fd redirection in process-based modes
+            # (edit mode / IPC).  Thread-based run mode uses the lighter-weight
+            # thread-local proxy instead to avoid process-global fd mutations.
+            use_fd_redirect = is_subprocess
+            streams = _create_streams(
+                stream_target,
+                stream_queue,
+                input_queue,
+                is_edit_mode,
+                should_redirect_stdio,
+                use_fd_redirect,
             )
-        ) as (kernel, _ctx):
-            if is_edit_mode:
-                # out-of-band commands are only processed in edit mode
-                kernel.start_out_of_band_worker(completion_queue)
+            if streams is None:
+                return
 
-            if is_subprocess:
-                _install_subprocess_handlers(kernel, interrupt_queue)
+            with kernel_session(
+                KernelArgs(
+                    streams=streams.kernel_streams,
+                    debugger=streams.debugger,
+                    configs=configs,
+                    app_metadata=app_metadata,
+                    user_config=user_config,
+                    config_overrides=config_overrides,
+                    defer_import_paths=is_subprocess,
+                    mode=SessionMode.EDIT if is_edit_mode else SessionMode.RUN,
+                    control_queue=control_queue,
+                    set_ui_element_queue=set_ui_element_queue,
+                    virtual_file_storage=virtual_file_storage,
+                )
+            ) as (kernel, _ctx):
+                if is_edit_mode:
+                    # out-of-band commands are only processed in edit mode
+                    kernel.start_out_of_band_worker(completion_queue)
 
-            # The control loop is asynchronous so that (a) user code can use
-            # top-level await, and (b) background asyncio tasks created by
-            # user code (via create_task / ensure_future) are not starved by
-            # a blocking queue.get().  The queue read is offloaded to a
-            # thread via run_in_executor; avoid adding further async
-            # primitives elsewhere in the runtime unless there is a very
-            # good reason.
-            coro = listen_messages(
-                kernel.handle_message,
-                control_queue,
-                set_ui_element_queue,
-                threaded_queue_reader,
-            )
-            if loop_factory is not None:
-                asyncio.run(coro, loop_factory=loop_factory)
-            else:
-                asyncio.run(coro)
+                if is_subprocess:
+                    _install_subprocess_handlers(kernel, interrupt_queue)
 
-        streams.close(use_fd_redirect)
+                # The control loop is asynchronous so that (a) user code can use
+                # top-level await, and (b) background asyncio tasks created by
+                # user code (via create_task / ensure_future) are not starved by
+                # a blocking queue.get().  The queue read is offloaded to a
+                # thread via run_in_executor; avoid adding further async
+                # primitives elsewhere in the runtime unless there is a very
+                # good reason.
+                async def run_control_loop() -> None:
+                    if is_subprocess:
+                        startup.close()
+                        kernel.install_import_paths()
+                    await listen_messages(
+                        kernel.handle_message,
+                        control_queue,
+                        set_ui_element_queue,
+                        threaded_queue_reader,
+                    )
+
+                coro = run_control_loop()
+                if loop_factory is not None:
+                    asyncio.run(coro, loop_factory=loop_factory)
+                else:
+                    asyncio.run(coro)
+
+            streams.close(use_fd_redirect)

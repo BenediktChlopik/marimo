@@ -142,6 +142,12 @@ class RuntimeConfig(Config, kw_only=True):
             description="if `False`, cells won't automatically run on startup. This only applies when editing a notebook, and not when running as an application."
         ),
     ] = False
+    trace_values: Annotated[
+        bool | UnsetType,
+        Meta(
+            description="If `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable."
+        ),
+    ] = UNSET
     auto_reload: Annotated[
         Literal["off", "lazy", "autorun"],
         Meta(
@@ -154,12 +160,6 @@ class RuntimeConfig(Config, kw_only=True):
             description="If `True`, automatically run pytest on cells containing only test functions and test classes."
         ),
     ] = True
-    trace_values: Annotated[
-        bool,
-        Meta(
-            description="if `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable."
-        ),
-    ] = False
     on_cell_change: Annotated[
         OnCellChangeType,
         Meta(

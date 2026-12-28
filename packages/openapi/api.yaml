@@ -4248,6 +4248,7 @@ components:
       - $ref: '#/components/schemas/QueryParamsSetNotification'
       - $ref: '#/components/schemas/QueryParamsAppendNotification'
       - $ref: '#/components/schemas/QueryParamsDeleteNotification'
+      - $ref: '#/components/schemas/CellTraceNotification'
       - $ref: '#/components/schemas/QueryParamsClearNotification'
       - $ref: '#/components/schemas/DatasetsNotification'
       - $ref: '#/components/schemas/DataColumnPreviewNotification'
@@ -4267,7 +4268,6 @@ components:
       - $ref: '#/components/schemas/PdbOutputNotification'
       - $ref: '#/components/schemas/ConsoleInputsClearedNotification'
       - $ref: '#/components/schemas/PdbInputNotification'
-      - $ref: '#/components/schemas/CellTraceNotification'
       - $ref: '#/components/schemas/ActiveLineNotification'
       - $ref: '#/components/schemas/ConsumerCapabilitiesNotification'
       discriminator:
@@ -5034,8 +5034,7 @@ components:
             may affect frontend performance
           type: integer
         trace_values:
-          default: false
-          description: if `True`, record the values and exceptions of expressions
+          description: If `True`, record the values and exceptions of expressions
             while cells run, for the editor's trace view and for agents. Also enabled
             by the `MARIMO_TRACE_VALUES` environment variable.
           type: boolean
@@ -5050,7 +5049,6 @@ components:
       - auto_instantiate
       - auto_reload
       - reactive_tests
-      - trace_values
       - on_cell_change
       - watcher_on_save
       - output_max_bytes

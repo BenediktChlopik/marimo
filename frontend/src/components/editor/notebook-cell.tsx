@@ -83,8 +83,7 @@ import {
   type CellActionsDropdownHandle,
 } from "./cell/cell-actions";
 import { CellActionsContextMenu } from "./cell/cell-context-menu";
-import { CellEditor } from "./cell/code/cell-editor";
-import { CellTraceView } from "./cell/trace/CellTraceView";
+import { TracedCellEditor as CellEditor } from "./cell/trace/TracedCellEditor";
 import { CollapsedCellBanner, CollapseToggle } from "./cell/collapse";
 import {
   CellDeleteShoulder,
@@ -680,32 +679,25 @@ const EditableCellComponent = ({
                 onRun={runCell}
               />
             </div>
-            <CellTraceView
-              cellId={cellId}
+            <CellEditor
+              theme={theme}
+              showPlaceholder={showPlaceholder}
+              id={cellId}
               code={cellData.code}
-              skipped={stopped}
+              config={cellData.config}
+              status={execution.status}
+              runCell={runCell}
+              setEditorView={setEditorView}
+              userConfig={userConfig}
+              editorViewRef={editorView}
+              editorViewParentRef={editorViewParentRef}
               hidden={!isCellCodeShown}
-            >
-              <CellEditor
-                theme={theme}
-                showPlaceholder={showPlaceholder}
-                id={cellId}
-                code={cellData.code}
-                config={cellData.config}
-                status={execution.status}
-                runCell={runCell}
-                setEditorView={setEditorView}
-                userConfig={userConfig}
-                editorViewRef={editorView}
-                editorViewParentRef={editorViewParentRef}
-                hidden={!isCellCodeShown}
-                hasOutput={hasOutput}
-                showHiddenCode={showHiddenCode}
-                languageAdapter={languageAdapter}
-                setLanguageAdapter={setLanguageAdapter}
-                outputArea={cellOutput}
-              />
-            </CellTraceView>
+              hasOutput={hasOutput}
+              showHiddenCode={showHiddenCode}
+              languageAdapter={languageAdapter}
+              setLanguageAdapter={setLanguageAdapter}
+              outputArea={cellOutput}
+            />
             {/* Unmounted while presenting: the status timer re-renders every
                 frame for running cells. */}
             {!isPresenting && (
@@ -1109,32 +1101,25 @@ const SetupCellComponent = ({
                 includeCellActions={true}
               />
             </div>
-            <CellTraceView
-              cellId={cellId}
+            <CellEditor
+              theme={theme}
+              showPlaceholder={showPlaceholder}
+              id={cellId}
               code={cellData.code}
-              skipped={stopped}
+              config={cellData.config}
+              status={execution.status}
+              runCell={runCell}
+              setEditorView={setEditorView}
+              userConfig={userConfig}
+              editorViewRef={editorView}
+              editorViewParentRef={editorViewParentRef}
               hidden={!isCellCodeShown}
-            >
-              <CellEditor
-                theme={theme}
-                showPlaceholder={showPlaceholder}
-                id={cellId}
-                code={cellData.code}
-                config={cellData.config}
-                status={execution.status}
-                runCell={runCell}
-                setEditorView={setEditorView}
-                userConfig={userConfig}
-                editorViewRef={editorView}
-                editorViewParentRef={editorViewParentRef}
-                hidden={!isCellCodeShown}
-                hasOutput={hasOutput}
-                showHiddenCode={showHiddenCode}
-                languageAdapter={"python"}
-                setLanguageAdapter={Functions.NOOP}
-                showLanguageToggles={false}
-              />
-            </CellTraceView>
+              hasOutput={hasOutput}
+              showHiddenCode={showHiddenCode}
+              languageAdapter={"python"}
+              setLanguageAdapter={Functions.NOOP}
+              showLanguageToggles={false}
+            />
             {/* Unmounted while presenting: the status timer re-renders every
                 frame for running cells. */}
             {!isPresenting && (

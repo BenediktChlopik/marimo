@@ -1,6 +1,7 @@
 # Copyright 2026 Marimo. All rights reserved.
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -164,3 +165,12 @@ def test_notebook_runs_in_dependency_order(
     result = subprocess.run(args, capture_output=True, text=True, check=True)
 
     assert result.stdout == "two\nlines 42\n"
+
+
+def test_a_macro_runs_once_per_compilation() -> None:
+    cell = compile_hy(
+        "(defmacro m []\n  (import builtins)\n"
+        "  (setv builtins.hy-count (+ 1 (getattr builtins 'hy-count 0)))\n"
+        "  builtins.hy-count)\n(setv x (m))"
+    )
+    assert ast.unparse(cell.mod).endswith("x = 1")

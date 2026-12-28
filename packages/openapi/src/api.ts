@@ -6188,6 +6188,7 @@ export interface components {
       | components["schemas"]["QueryParamsSetNotification"]
       | components["schemas"]["QueryParamsAppendNotification"]
       | components["schemas"]["QueryParamsDeleteNotification"]
+      | components["schemas"]["CellTraceNotification"]
       | components["schemas"]["QueryParamsClearNotification"]
       | components["schemas"]["DatasetsNotification"]
       | components["schemas"]["DataColumnPreviewNotification"]
@@ -6207,7 +6208,6 @@ export interface components {
       | components["schemas"]["PdbOutputNotification"]
       | components["schemas"]["ConsoleInputsClearedNotification"]
       | components["schemas"]["PdbInputNotification"]
-      | components["schemas"]["CellTraceNotification"]
       | components["schemas"]["ActiveLineNotification"]
       | components["schemas"]["ConsumerCapabilitiesNotification"];
     /**
@@ -6685,11 +6685,8 @@ export interface components {
        * @default 1000000
        */
       std_stream_max_bytes: number;
-      /**
-       * @description if `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable.
-       * @default false
-       */
-      trace_values: boolean;
+      /** @description If `True`, record the values and exceptions of expressions while cells run, for the editor's trace view and for agents. Also enabled by the `MARIMO_TRACE_VALUES` environment variable. */
+      trace_values?: boolean;
       /**
        * @description how to handle file changes when saving. `"lazy"` marks affected cells as stale, `"autorun"` automatically runs affected cells.
        * @default lazy

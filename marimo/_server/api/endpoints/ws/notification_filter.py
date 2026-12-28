@@ -19,10 +19,10 @@ KIOSK_ONLY_OPERATIONS = {
 
 # Operations that are excluded from kiosk mode
 KIOSK_EXCLUDED_OPERATIONS = {
+    CellTraceNotification.name,
     CompletionResultNotification.name,
     PdbInputNotification.name,
     PdbOutputNotification.name,
-    CellTraceNotification.name,
 }
 
 

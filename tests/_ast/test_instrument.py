@@ -30,9 +30,9 @@ def cmd(cell_id: str, code: str) -> ExecuteCellCommand:
 
 
 def digest(k: Kernel, cell_id: str) -> str | None:
-    assert k.tracer is not None
+    assert k.tracing.tracer is not None
     cell = k.graph.cells[CellId_t(cell_id)]
-    return k.tracer.digest(cell.cell_id, cell.code)
+    return k.tracing.tracer.digest(cell.cell_id, cell.code)
 
 
 @pytest.fixture(params=["autorun", "strict", "lazy"])
@@ -56,7 +56,7 @@ def untraced_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_off_by_default(untraced_env: None, k: Kernel) -> None:
     del untraced_env
-    assert k.tracer is None
+    assert k.tracing.tracer is None
 
 
 async def test_values_nest_to_the_atoms(traced: Kernel) -> None:
@@ -240,11 +240,13 @@ async def test_agent_sees_trace(traced: Kernel) -> None:
 async def test_deleted_cells_are_released(traced: Kernel) -> None:
     from marimo._runtime.commands import DeleteCellCommand
 
-    assert traced.tracer is not None
+    tracer = traced.tracing.tracer
+    assert tracer is not None
     await traced.run([cmd("a", "x = len('ab')")])
     await traced.delete_cell(DeleteCellCommand(cell_id=CellId_t("a")))
-    assert not traced.tracer._cells
-    assert not traced.tracer._blocks
+    await traced.run([cmd("b", "y = 1")])
+    assert list(tracer._cells) == ["b"]
+    assert len(tracer._blocks) == 1
 
 
 @pytest.mark.parametrize(
@@ -458,6 +460,6 @@ async def test_setting_switches_tracing(untraced_env: None, k: Kernel) -> None:
     assert digest(k, "a") == "x = 1\ny = <<<<<<x===1>>> + 1===2>>>"
 
     await set_tracing(False)
-    assert k.tracer is None
+    assert k.tracing.tracer is None
     await k.run([cmd("a", "x = 2")])
     assert k.globals["x"] == 2

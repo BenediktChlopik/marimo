@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import ast
 import types
-from typing import Any
+from copy import deepcopy
+from typing import TYPE_CHECKING, Any, TypedDict
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # Hy's runtime, under a cell-private name so two Hy cells don't both define it.
 _HY_ALIAS = "_hy"
@@ -26,8 +30,15 @@ def import_hy() -> Any:
     return hy
 
 
-def is_hy_notebook(filename: str | None) -> bool:
-    return filename is not None and filename.endswith(".hy")
+class CompileOptions(TypedDict, total=False):
+    """Arguments of `compile_cell` that depend on the notebook's language."""
+
+    hy: bool
+
+
+def options(filename: str | None) -> CompileOptions:
+    """How to compile the cells of a notebook. Empty for a Python notebook."""
+    return {"hy": True} if filename and filename.endswith(".hy") else {}
 
 
 def is_editor_python(code: str) -> bool:
@@ -51,6 +62,15 @@ def is_editor_python(code: str) -> bool:
                 case ast.Attribute(value=ast.Name(id="mo"), attr="md" | "sql"):
                     return True
     return False
+
+
+def parser(code: str) -> Callable[[str], ast.Module]:
+    """A stand-in for `module_compile` for one cell, called repeatedly.
+
+    Translates once: macros may have side effects.
+    """
+    module = translate(code)
+    return lambda _code: deepcopy(module)
 
 
 def translate(source: str) -> ast.Module:

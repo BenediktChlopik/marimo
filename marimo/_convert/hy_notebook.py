@@ -184,7 +184,8 @@ def _cell(content: str, starts: list[int], form: Any) -> CellDef:
 
     factory = SetupCell if name == "setup" else CellDef
     return factory(
-        code=str(code),
+        # As compiling does, so that the cell keeps the code it was read with.
+        code=str(code).replace("\u00a0", " "),
         name=name,
         options=options,
         lineno=form.start_line,

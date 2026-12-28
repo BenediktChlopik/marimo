@@ -188,9 +188,9 @@ function handleNotification(
       case "environment-state":
       case "completion-result":
       case "reload":
+      case "cell-trace":
       case "focus-cell":
       case "pdb-input":
-      case "cell-trace":
       case "pdb-output":
       case "active-line":
       case "data-column-preview":

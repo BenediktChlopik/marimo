@@ -1,6 +1,9 @@
 /* Copyright 2026 Marimo. All rights reserved. */
-import { atom } from "jotai";
-import type { NotificationMessageData } from "@/core/kernel/messages";
+import { atom, type createStore } from "jotai";
+import type {
+  NotificationMessage,
+  NotificationMessageData,
+} from "@/core/kernel/messages";
 import type { CellId } from "./ids";
 
 export type CellTrace = NotificationMessageData<"cell-trace">;
@@ -31,4 +34,20 @@ export function updateCellTraces(
     next.set(message.cell_id, message);
   }
   return next;
+}
+
+/** Handle a `cell-trace` message. Returns false for every other message. */
+export function receiveCellTrace(
+  store: ReturnType<typeof createStore>,
+  message: NotificationMessage,
+): message is Extract<NotificationMessage, { op: "cell-trace" }> {
+  if (message.op === "kernel-ready") {
+    // The session replay that follows restores the retained traces.
+    store.set(cellTracesAtom, new Map());
+  }
+  if (message.op !== "cell-trace") {
+    return false;
+  }
+  store.set(cellTracesAtom, (traces) => updateCellTraces(traces, message));
+  return true;
 }

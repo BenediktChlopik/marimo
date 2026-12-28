@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import copy
 import functools
 import inspect
 import linecache
@@ -15,19 +14,14 @@ from types import CodeType, FrameType
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from marimo import _loggers
-from marimo._ast import parse
+from marimo._ast import hy_cells, parse
 from marimo._ast.cell import (
     Cell,
     CellImpl,
     ImportWorkspace,
     SourcePosition,
 )
-from marimo._ast.dedent import smart_dedent
-from marimo._ast.hy_cells import (
-    is_editor_python,
-    is_hy_notebook,
-    translate,
-)
+from marimo._ast.dedent import smart_dedent, split_physical_lines
 from marimo._ast.names import SETUP_CELL_NAME, TOPLEVEL_CELL_PREFIX
 from marimo._ast.pytest import has_fixture_decorator
 from marimo._ast.transformers import ContainedExtractWithBlock
@@ -49,6 +43,11 @@ if TYPE_CHECKING:
 
 LOGGER = _loggers.marimo_logger()
 Cls: TypeAlias = type
+# Edits a cell's body and trailing expression in place, after all analysis and
+# just before they become bytecode.
+CellTransform: TypeAlias = (
+    "Callable[[ast.Module, ast.Expression, SourcePosition | None], None]"
+)
 
 
 def ast_compile(*args: Any, **kwargs: Any) -> CodeType:
@@ -109,7 +108,7 @@ def cache(filename: str, code: str) -> None:
     linecache.cache[filename] = (
         len(code),
         None,
-        [line + "\n" for line in code.splitlines()],
+        [line + "\n" for line in split_physical_lines(code)],
         filename,
     )
 
@@ -241,24 +240,13 @@ def compile_cell(
     carried_imports: list[ImportData] | None = None,
     test_rewrite: bool = False,
     filename: str | None = None,
-    transform: Callable[
-        [ast.Module, ast.Expression, SourcePosition | None], None
-    ]
-    | None = None,
+    transform: CellTransform | None = None,
     hy: bool = False,
 ) -> CellImpl:
-    """Compile a cell.
-
-    `hy` marks a cell of a `.hy` notebook.
-
-    `transform` may edit the body and the trailing expression in place, after
-    all analysis is done and just before they become bytecode.
-    """
-    hy = hy and not is_editor_python(code)
+    hy = hy and not hy_cells.is_editor_python(code)
     if hy:
         # Positions in a `.hy` file can't be solved as Python's can.
         filename = source_position = None
-
     if filename is not None and source_position is None:
         source_position = solve_source_position(
             code,
@@ -273,7 +261,8 @@ def compile_cell(
     # See https://github.com/pyodide/pyodide/issues/3337,
     #     https://github.com/marimo-team/marimo/issues/1546
     code = code.replace("\u00a0", " ")
-    module = translate(code) if hy else module_compile(code)
+    parse = hy_cells.parser(code) if hy else module_compile
+    module = parse(code)
 
     if not module.body:
         # either empty code or just comments
@@ -309,12 +298,10 @@ def compile_cell(
     final_expr = module.body[-1]
     # Compile again as an effective copy since copying directly seems slow and
     # error prone.
-    original_module = copy.deepcopy(module) if hy else module_compile(code)
+    original_module = parse(code)
     # Use final expression if it exists doesn't end in a
     # semicolon. Evaluates expression to "None" otherwise.
-    if isinstance(final_expr, ast.Expr) and (
-        hy or not ends_with_semicolon(code)
-    ):
+    if isinstance(final_expr, ast.Expr) and not ends_with_semicolon(code):
         module.body.pop()
         expr = ast.Expression(final_expr.value)
         expr.lineno = final_expr.lineno  # type: ignore[attr-defined]
@@ -324,7 +311,7 @@ def compile_cell(
         const.end_col_offset = final_expr.end_col_offset
         expr = ast.Expression(const)
         # use code over body since lineno corresponds to source
-        const.lineno = len(code.splitlines()) + 1
+        const.lineno = len(split_physical_lines(code)) + 1
         expr.lineno = const.lineno  # type: ignore[attr-defined]
     # Creating an expression clears source info, so it needs to be set back
     expr.col_offset = final_expr.end_col_offset  # type: ignore[attr-defined]
@@ -359,7 +346,6 @@ def compile_cell(
 
     if transform is not None:
         transform(module, expr, source_position)
-
     flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
     body = ast_compile(
         module, filename, mode="exec", dont_inherit=True, flags=flags
@@ -634,7 +620,7 @@ def ir_cell_factory(
             cell_def.code,
             cell_id=cell_id,
             source_position=source_position,
-            hy=is_hy_notebook(filename),
+            **hy_cells.options(filename),
         ),
     )
 

@@ -21,13 +21,13 @@ from __future__ import annotations
 import ast
 import inspect
 import itertools
-import os
 import re
 import reprlib
 import sys
 import threading
 import zlib
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from types import GeneratorType, ModuleType
@@ -60,10 +60,9 @@ from marimo._runtime.context.utils import get_mode
 from marimo._runtime.scratch import SCRATCH_CELL_ID
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
     from marimo._ast.cell import CellImpl, SourcePosition
-    from marimo._runtime.executor import Executor
     from marimo._types.globals import MutableGlobals
     from marimo._types.ids import CellId_t
 
@@ -487,7 +486,11 @@ def _annotate(source: bytes, results: dict[Span, str]) -> str:
 class Tracer:
     """Owns the traces of one kernel's cells."""
 
-    def __init__(self, glbls: MutableGlobals) -> None:
+    def __init__(
+        self, glbls: MutableGlobals, live: Mapping[CellId_t, CellImpl]
+    ) -> None:
+        # The kernel's cells, to notice which ones were deleted.
+        self._live = live
         self._cells: dict[CellId_t, CellTrace | None] = {}
         self._code: dict[CellId_t, str] = {}
         self._blocks: dict[int, CellTrace] = {}
@@ -495,7 +498,6 @@ class Tracer:
         self._local = threading.local()
         # Traced calls that each function may still make.
         self._left: defaultdict[int, int] = defaultdict(int)
-        self._wrapped: TracingExecutor | None = None
         hooks: dict[str, Callable[..., Any]] = {
             TRACE_START_FUNCTION_FUNCTION_NAME: lambda *_: _Run(),
             TRACE_STATEMENT_FUNCTION_NAME: self._statement,
@@ -517,13 +519,40 @@ class Tracer:
         glbls[TRACE_LEFT_NAME] = self._left
         glbls.setdefault(TRACE_EXECUTION_ID_NAME, _Run())
 
-    def wrap(self, executor: Executor) -> Executor:
-        if self._wrapped is None:
-            self._wrapped = TracingExecutor(self, executor)
-        return self._wrapped
+    @contextmanager
+    def running(
+        self, cell: CellImpl, glbls: MutableGlobals
+    ) -> Iterator[CellImpl]:
+        """Yield the cell to run in place of `cell`, and publish its trace."""
+        # Strict execution replaces the globals before every cell.
+        self.install(glbls)
+        traced = self.instrumented(cell)
+        # Drop the previous run's trace while this one is in flight.
+        publish_trace(cell, None)
+        try:
+            yield traced
+        except BaseException as e:
+            self._fail(self.block(cell, traced), glbls, e)
+            raise
+        finally:
+            publish_trace(cell, self)
 
-    def clear(self, cell: CellImpl, _ctx: Any = None) -> None:
-        """Pre-execution hook: drop the values of the cell's last run.
+    def _fail(
+        self, block: int | None, glbls: MutableGlobals, error: BaseException
+    ) -> None:
+        """Record a failure of the trailing expression.
+
+        It is not a statement, so no `_Statement` has seen the exception.
+        """
+        run = glbls.get(TRACE_EXECUTION_ID_NAME)
+        if block is not None and isinstance(run, _Run) and run.stack:
+            exc = error.__cause__ or error
+            node_id = _innermost(run.stack, block, run.stack[-1])
+            self.record_failure(run, node_id, exc)
+            run.stack.clear()
+
+    def clear(self, cell: CellImpl) -> None:
+        """Before a run, drop the values of the cell's last one.
 
         Needed on top of the prologue for runs that never reach the body,
         such as a cell restored from the cache.
@@ -536,7 +565,7 @@ class Tracer:
     def _refill(self, trace: CellTrace) -> None:
         self._left.update(dict.fromkeys(trace.calls(), BUDGETS[0]))
 
-    def forget(self, cell_id: CellId_t) -> None:
+    def _forget(self, cell_id: CellId_t) -> None:
         """Release the trace of a cell that was deleted or replaced."""
         self._code.pop(cell_id, None)
         old = self._cells.pop(cell_id, None)
@@ -565,7 +594,8 @@ class Tracer:
         if cell.hy:
             return cell
         if self._code.get(cell_id) != cell.code:
-            self.forget(cell_id)
+            for old in (cell_id, *(self._code.keys() - self._live.keys())):
+                self._forget(old)
             self._code[cell_id] = cell.code
             self._cells[cell_id] = trace = self._compile(cell)
             if trace is not None:
@@ -717,60 +747,7 @@ class Tracer:
             self._local.busy = False
 
 
-class TracingExecutor:
-    """Runs a cell's instrumented code through the kernel's own executor."""
-
-    def __init__(self, tracer: Tracer, executor: Executor) -> None:
-        self.name = executor.name
-        self._tracer = tracer
-        self._executor = executor
-
-    def execute_cell(self, cell: CellImpl, glbls: MutableGlobals) -> Any:
-        traced = self._prepare(cell, glbls)
-        try:
-            return self._executor.execute_cell(traced, glbls)
-        except BaseException as e:
-            self._fail(self._tracer.block(cell, traced), glbls, e)
-            raise
-        finally:
-            _publish(cell, self._tracer)
-
-    async def execute_cell_async(
-        self, cell: CellImpl, glbls: MutableGlobals
-    ) -> Any:
-        traced = self._prepare(cell, glbls)
-        try:
-            return await self._executor.execute_cell_async(traced, glbls)
-        except BaseException as e:
-            self._fail(self._tracer.block(cell, traced), glbls, e)
-            raise
-        finally:
-            _publish(cell, self._tracer)
-
-    def _prepare(self, cell: CellImpl, glbls: MutableGlobals) -> CellImpl:
-        # Strict execution replaces the globals before every cell.
-        self._tracer.install(glbls)
-        traced = self._tracer.instrumented(cell)
-        # Drop the previous run's trace while this one is in flight.
-        _publish(cell, None)
-        return traced
-
-    def _fail(
-        self, traced: int | None, glbls: MutableGlobals, error: BaseException
-    ) -> None:
-        """Record a failure of the trailing expression.
-
-        It is not a statement, so no `_Statement` has seen the exception.
-        """
-        run = glbls.get(TRACE_EXECUTION_ID_NAME)
-        if traced is not None and isinstance(run, _Run) and run.stack:
-            exc = error.__cause__ or error
-            node_id = _innermost(run.stack, traced, run.stack[-1])
-            self._tracer.record_failure(run, node_id, exc)
-            run.stack.clear()
-
-
-def _publish(cell: CellImpl, tracer: Tracer | None) -> None:
+def publish_trace(cell: CellImpl, tracer: Tracer | None) -> None:
     """Send a cell's trace to the editor, or remove it.
 
     Only in edit mode: a trace contains source code, which app viewers must
@@ -787,16 +764,3 @@ def _publish(cell: CellImpl, tracer: Tracer | None) -> None:
         )
     except Exception as e:  # tracing must never break a cell
         LOGGER.debug("Failed to publish a trace: %r", e)
-
-
-def clear_published_trace(cell: CellImpl) -> None:
-    """Remove a cell's trace from the editor."""
-    _publish(cell, None)
-
-
-def tracing_enabled(configured: bool) -> bool:
-    """Whether the setting or the environment variable asks for tracing."""
-    return configured or os.environ.get(ENABLE_ENV_VAR, "").lower() in (
-        "1",
-        "true",
-    )

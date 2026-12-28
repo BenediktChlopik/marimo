@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from marimo._dependencies.dependencies import DependencyManager
+from marimo._plugins.ui._impl.charts import altair_transformer
 from marimo._plugins.ui._impl.charts.altair_transformer import (
     _data_to_csv_string,
     _data_to_json_string,
@@ -30,7 +31,7 @@ HAS_DEPS = DependencyManager.pandas.has() and DependencyManager.altair.has()
 
 if TYPE_CHECKING:
     import pyarrow as pa
-    from narwhals.typing import IntoDataFrame
+    from narwhals.stable.v2.typing import IntoDataFrame
 
     from marimo._plugins.ui._impl.charts.altair_transformer import Data
 
@@ -267,7 +268,12 @@ def test_register_transformers(mock_data_transformers: MagicMock):
     )
 
 
-SUPPORTS_ARROW_IPC: list[DFType] = ["pandas", "polars", "lazy-polars"]
+SUPPORTS_ARROW_IPC: list[DFType] = [
+    "pandas",
+    "polars",
+    "lazy-polars",
+    "pyarrow",
+]
 
 
 @pytest.mark.skipif(not HAS_DEPS, reason="optional dependencies not installed")
@@ -291,7 +297,9 @@ def test_to_marimo_arrow(df: IntoDataFrame):
 @pytest.mark.parametrize(
     "df",
     create_dataframes(
-        {"A": [1, 2, 3], "B": ["a", "b", "c"]}, include=SUPPORTS_ARROW_IPC
+        {"A": [1, 2, 3], "B": ["a", "b", "c"]},
+        include=SUPPORTS_ARROW_IPC,
+        exclude=["pyarrow"],
     ),
 )
 def test_to_marimo_arrow_without_pyarrow(df: IntoDataFrame):
@@ -382,7 +390,7 @@ def test_to_marimo_arrow_with_duration_without_pyarrow():
 
 
 @pytest.mark.skipif(not HAS_DEPS, reason="optional dependencies not installed")
-def test_to_marimo_arrow_csv_fallback_does_not_resanitize():
+def test_to_marimo_arrow_csv_fallback_reuses_prepared_data() -> None:
     import narwhals.stable.v2 as nw
     import pandas as pd
 
@@ -395,10 +403,11 @@ def test_to_marimo_arrow_csv_fallback_does_not_resanitize():
         )
     )
     with (
-        patch(
-            "marimo._plugins.ui._impl.charts.altair_transformer._maybe_sanitize_dataframe",
-            return_value=df.to_native(),
-        ) as sanitize,
+        patch.object(
+            altair_transformer,
+            "_prepare_chart_data",
+            wraps=altair_transformer._prepare_chart_data,
+        ) as prepare_chart_data,
         patch.dict(sys.modules, {"pyarrow": None}),
         patch(
             "marimo._plugins.ui._impl.charts.altair_transformer.mo_data.csv"
@@ -407,7 +416,7 @@ def test_to_marimo_arrow_csv_fallback_does_not_resanitize():
         export_csv.return_value.url = "test.csv"
         result = _to_marimo_arrow(df)
 
-    sanitize.assert_called_once_with(df)
+    prepare_chart_data.assert_called_once_with(df)
     assert result == {"url": "test.csv", "format": {"type": "csv"}}
     export_csv.assert_called_once_with(
         os.linesep.join(
@@ -478,6 +487,24 @@ def _export_arrow_table(data: Data) -> pa.Table:
     assert result == {"url": "test.arrow", "format": {"type": "arrow"}}
     export_arrow.assert_called_once()
     return pa.ipc.open_file(export_arrow.call_args.args[0]).read_all()
+
+
+@pytest.mark.requires("pyarrow")
+def test_arrow_export_unifies_chunk_dictionaries() -> None:
+    import pyarrow as pa
+
+    colors = pa.chunked_array(
+        [
+            pa.array(["red", None]).dictionary_encode(),
+            pa.array(["blue", "red"]).dictionary_encode(),
+        ]
+    )
+    data = pa.table({"color": colors})
+
+    restored = _export_arrow_table(data)
+
+    assert restored.schema == data.schema
+    assert restored["color"].to_pylist() == ["red", None, "blue", "red"]
 
 
 @pytest.mark.skipif(

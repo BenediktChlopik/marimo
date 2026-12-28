@@ -10,9 +10,7 @@ import {
   foldInside,
   foldNodeProp,
   LanguageSupport,
-  StreamLanguage,
 } from "@codemirror/language";
-import { clojure } from "@codemirror/legacy-modes/mode/clojure";
 import { type Extension, Prec } from "@codemirror/state";
 import {
   documentUri,
@@ -28,8 +26,6 @@ import type {
   LSPConfig,
 } from "@/core/config/config-schema";
 import type { HotkeyProvider } from "@/core/hotkeys/hotkeys";
-import { filenameAtom } from "@/core/saving/file-state";
-import { store } from "@/core/state/jotai";
 import { getRequestClient } from "@/core/network/requests";
 import { Logger } from "@/utils/Logger";
 import { once } from "@/utils/once";
@@ -37,6 +33,7 @@ import { cellActionsState } from "../../cells/state";
 import { pythonCompletionSource } from "../../completion/completer";
 import { signatureHintField } from "../../completion/signature-hint";
 import type { PlaceholderType } from "../../config/types";
+import { hyLanguageSupport } from "../hy";
 import { FederatedLanguageServerClient } from "../../lsp/federated-lsp";
 import { createLspMarkdownRenderer } from "../../lsp/markdown-renderer";
 import { NotebookLanguageServerClient } from "../../lsp/notebook-lsp";
@@ -296,15 +293,10 @@ export class PythonLanguageAdapter implements LanguageAdapter<{}> {
     placeholderType: PlaceholderType;
     lspConfig: LSPConfig & { diagnostics: DiagnosticsConfig };
   }): Extension[] {
-    // In a `.hy` notebook cells are Hy, so Python tooling would only get in
-    // the way. Clojure's highlighting is the closest to Hy's.
-    if (store.get(filenameAtom)?.endsWith(".hy")) {
-      return [
-        StreamLanguage.define(clojure),
-        getPlaceholderExtension(placeholderType),
-      ];
+    const hy = hyLanguageSupport();
+    if (hy) {
+      return [hy, getPlaceholderExtension(placeholderType)];
     }
-
     const getCompletionsExtension = () => {
       const autocompleteOptions = {
         // We remove the default keymap because we use our own which
@@ -357,10 +349,11 @@ export class PythonLanguageAdapter implements LanguageAdapter<{}> {
         : defaultMatchCompletion;
 
       if (clients.length > 0) {
+        const cellUri = CellDocumentUri.of(cellId);
         const client =
           clients.length === 1
             ? (clients[0] as NotebookLanguageServerClient)
-            : new FederatedLanguageServerClient(clients);
+            : new FederatedLanguageServerClient(clients, cellUri);
         const openExternalLocation = (result: { uri: string }) => {
           Logger.debug("openExternalLocation", result);
           // Neither the merged document nor a cell is a file on disk. The
@@ -404,7 +397,7 @@ export class PythonLanguageAdapter implements LanguageAdapter<{}> {
             onGoToDefinition: openExternalLocation,
             onShowLocation: openExternalLocation,
           }),
-          documentUri.of(CellDocumentUri.of(cellId)),
+          documentUri.of(cellUri),
         ];
       }
 

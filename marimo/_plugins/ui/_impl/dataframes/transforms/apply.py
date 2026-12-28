@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, TypeVar, assert_never
 
 from marimo._plugins.ui._impl.dataframes.transforms.handlers import (
     NarwhalsTransformHandler,
+    is_pandas_decimal,
 )
 from marimo._plugins.ui._impl.dataframes.transforms.types import (
     DataFrameType,
@@ -22,7 +23,9 @@ T = TypeVar("T")
 
 if TYPE_CHECKING:
     import narwhals.stable.v2 as nw
-    from narwhals.typing import IntoLazyFrame
+    from narwhals.stable.v2.typing import IntoLazyFrame
+
+    from marimo._utils.narwhals_utils import FrameSchema
 
     LazyFrame = nw.LazyFrame[IntoLazyFrame]
 
@@ -96,6 +99,19 @@ def get_handler_for_dataframe(
     return NarwhalsTransformHandler()
 
 
+def _column_types(df: LazyFrame) -> FieldTypes:
+    fields = get_table_manager(df).get_field_types()
+    if df.implementation.is_pandas():
+        import pandas as pd
+
+        native = df.to_native()
+        assert isinstance(native, pd.DataFrame)
+        for i, (name, _) in enumerate(fields):
+            if is_pandas_decimal(native.iloc[:, i]):
+                fields[i] = (name, ("number", "Decimal"))
+    return fields
+
+
 class TransformsContainer:
     """Cache the last transform sequence, its lazy frame, and step schemas."""
 
@@ -110,6 +126,7 @@ class TransformsContainer:
         self._requested_transforms: list[Transform] = []
         self._resolved_transforms: list[Transform] = []
         self._column_types_per_step: list[FieldTypes] = []
+        self._filter_schemas: dict[int, FrameSchema] = {}
 
     @property
     def original_df(self) -> LazyFrame:
@@ -122,15 +139,17 @@ class TransformsContainer:
     @property
     def transforms_for_code(self) -> list[Transform]:
         """Use the filter operands that the dataframe backend compared."""
-        backend = self._original_df.implementation
-        if backend.is_pandas() or backend.is_polars():
-            return self._resolved_transforms
-        return self._requested_transforms
+        return self._resolved_transforms
 
     @property
     def column_types_per_step(self) -> list[FieldTypes]:
         """Index zero describes the input. Index N follows N transforms."""
         return self._column_types_per_step
+
+    @property
+    def filter_schemas(self) -> dict[int, FrameSchema]:
+        """Input schemas for PyArrow and DuckDB filters by transform index."""
+        return self._filter_schemas
 
     def apply(self, transformations: Transformations) -> LazyFrame:
         """Reuse the snapshot only if all cached steps are an exact prefix."""
@@ -141,20 +160,27 @@ class TransformsContainer:
             df = self._snapshot_df
             resolved = self._resolved_transforms.copy()
             field_types = self._column_types_per_step.copy()
-            pending = transforms[cached:]
+            filter_schemas = self._filter_schemas.copy()
         else:
+            cached = 0
             df = self._original_df
             resolved = []
-            field_types = [get_table_manager(df).get_field_types()]
-            pending = transforms
+            field_types = [_column_types(df)]
+            filter_schemas = {}
 
-        for transform in pending:
+        for index, transform in enumerate(transforms[cached:], start=cached):
+            if transform.type == TransformType.FILTER_ROWS and (
+                self._original_df.implementation.is_pyarrow()
+                or self._original_df.implementation.is_duckdb()
+            ):
+                filter_schemas[index] = df.collect_schema()
             df, applied = _handle(df, self._handler, transform)
             resolved.append(applied)
-            field_types.append(get_table_manager(df).get_field_types())
+            field_types.append(_column_types(df))
 
         self._snapshot_df = df
         self._requested_transforms = transforms
         self._resolved_transforms = resolved
         self._column_types_per_step = field_types
+        self._filter_schemas = filter_schemas
         return df
